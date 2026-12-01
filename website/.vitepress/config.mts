@@ -36,6 +36,10 @@ export default defineConfig({
       { text: 'ZGCM-1', link: '/articles/zgcm-1/' },
       { text: 'DEIMv2', link: '/articles/deimv2/' }
     ]}]},
+    editLink: {
+      pattern: 'https://github.com/zhanghuiwan/knowledge-base/edit/main/website/:path',
+      text: '在 GitHub 上编辑本文'
+    },
     outline: { level: [2, 3], label: '本页目录' },
     search: { provider: 'local' },
     socialLinks: [{ icon: 'github', link: 'https://github.com/zhanghuiwan/knowledge-base' }],
