@@ -46,9 +46,8 @@ DEIMv2 的论文标题是 **Real-Time Object Detection Meets DINOv3**，作者�
 | [DINOv3 论文](https://arxiv.org/abs/2508.10104) | 理解预训练 Backbone 的来源 |
 | [DINOv3 官方代码](https://github.com/facebookresearch/dinov3) | 理解 DINOv3 的模型实现 |
 
-### 1.2 DEIM、RT-DETR、D-FINE、DINOv3 分别负责什么
+### 1.2 DEIM、RT-DETR、D-FINE、DINOv3 简介
 
-这些名称处于不同的技术层次，不应混为一谈。
 
 | 方法 | 主要解决的问题 | 在 DEIMv2 中的关系 |
 |---|---|---|
