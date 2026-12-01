@@ -1011,7 +1011,8 @@ $$D=4096$$
 
 ```mermaid
 flowchart TD
-    A["CLS Token<br/>4096"] --> B["Linear<br/>4096 → 8192"]    B --> C["GELU"]
+    A["CLS Token<br/>4096"] --> B["Linear<br/>4096 → 8192"]
+    B --> C["GELU"]
     C --> D["Linear<br/>8192 → 8192"]
     D --> E["GELU"]
     E --> F["Linear<br/>8192 → 512"]
