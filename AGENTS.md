@@ -17,7 +17,6 @@
 - `website/articles/`：所有文章统一放在这里，不按领域建立分类目录。
 - `website/.vitepress/`：网站配置、主题和样式。
 - `.github/workflows/`：GitHub Actions 构建与发布流程。
-- `services/editor-worker/`：网页内编辑器的 GitHub OAuth 与安全提交服务。
 
 ## 任务指引
 
@@ -50,8 +49,8 @@
 4. 修改文章显示样式时优先调整 `website/.vitepress/theme/custom.css`，不要为了小改动引入大型 UI 框架。
 5. 保持桌面端阅读体验，同时确保窄屏下导航、代码块、表格和公式可用。
 6. GitHub Pages 项目站点的 `base` 当前配置为 `/knowledge-base/`。如果仓库改名或改为自定义域名，必须同步检查该配置。
-7. 网页内编辑只能修改 `website/articles/<slug>/index.md`；GitHub OAuth Client Secret、Session Secret 和任何访问令牌不得进入前端代码、静态资源或 Git 仓库。
-8. 网页内编辑的 GitHub 写入必须经 `services/editor-worker/` 服务端完成，验证允许的 GitHub 用户、来源站点和文章路径，并使用文件 SHA 做冲突检测。
+7. 网页内编辑只能修改 `website/articles/<slug>/index.md`；使用仅授权本仓库的细粒度 PAT；令牌不得写入前端源码、静态资源、日志、URL、浏览器持久化存储或 Git 仓库，只可暂存在运行内存中。
+8. 网页内编辑直接调用 GitHub REST API，检查所有者身份和文章路径，使用文件 SHA 做冲突检测；GitHub 服务端负责实际写权限校验。保持纯 GitHub Pages / GitHub Actions 部署，不引入外部后端。前端路径校验不能限制令牌自身的仓库级权限。
 9. 编辑器预览不得改变 Markdown 原文；不要将渲染后的 HTML 作为文章内容提交。
 
 ## 完成任务前的检查
@@ -59,6 +58,6 @@
 修改完成后尽可能执行：
 
 1. 检查 Markdown 代码围栏是否成对、图片路径和站内链接是否有效。
-2. 运行 `npm run build`。
+2. 运行 `npm run test:editor`、`npm run build`；修改编辑器时运行 `npm run test:editor:browser`（先安装 Playwright Chromium）。
 3. 如果构建失败，先修复再提交；如果因网络或环境限制无法安装依赖，必须明确说明没有完成本地构建验证。
 4. 汇报实际修改的文件、验证结果和仍需用户操作的事项，不要声称未执行的检查已经通过。
