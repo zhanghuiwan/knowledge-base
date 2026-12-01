@@ -6,11 +6,15 @@
   "scripts": {
     "dev": "vitepress dev website",
     "build": "vitepress build website",
-    "preview": "vitepress preview website"
+    "preview": "vitepress preview website",
+    "test:editor": "node --test services/editor-worker/test/*.test.mjs"
   },
   "devDependencies": {
     "vitepress": "1.6.4",
     "mermaid": "^11.4.1",
-    "markdown-it-mathjax3": "^4.3.2"
+    "markdown-it-mathjax3": "^4.3.2",
+    "codemirror": "^6.0.1",
+    "@codemirror/lang-markdown": "^6.3.2",
+    "markdown-it": "^14.1.0"
   }
 }
