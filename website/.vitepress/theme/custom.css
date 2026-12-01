@@ -187,3 +187,11 @@
   .kb-editor-footer { padding: 9px 12px; }
   .kb-editor-footer > span { max-width: 48%; line-height: 1.45; }
 }
+
+/* PAT authorization form: no permanent login or changes to article layout. */
+.kb-editor-token-form { display: flex; flex-direction: column; gap: 8px; }
+.kb-editor-token-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.kb-editor-token-row input { flex: 1; min-width: 150px; padding: 8px 10px; border: 1px solid var(--vp-c-divider); border-radius: 6px; background: var(--vp-c-bg); color: var(--vp-c-text-1); font: inherit; }
+.kb-editor-token-row input:focus { outline: 2px solid var(--vp-c-brand-1); outline-offset: 1px; }
+.kb-editor-token-form a { color: var(--vp-c-brand-1); }
+.kb-editor-quiet-button:disabled, .kb-editor-close:disabled, .kb-editor-entry-button:disabled, .kb-editor-auth button:disabled { opacity: .5; cursor: not-allowed; }
