@@ -10,9 +10,10 @@ knowledge-base/
 ├── README.md
 ├── package.json
 ├── skills/                 # 项目规则、文章模板和任务指引
-├── .github/workflows/      # 自动构建与部署
+├── services/editor-worker/ # 网页内编辑器的安全 GitHub 写入服务
+├── .github/workflows/      # Pages 构建与 Worker 部署工作流
 └── website/                # VitePress 网站
-    ├── .vitepress/         # 配置和主题
+    ├── .vitepress/         # 配置、主题和网页内 Markdown 编辑器
     ├── public/             # 公共静态资源与 llms.txt
     ├── index.md            # 网站首页
     └── articles/           # 所有知识文章
