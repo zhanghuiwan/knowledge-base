@@ -15,7 +15,7 @@ export default defineConfig({
       md.renderer.rules.fence = (tokens, idx, options, env, self) => {
         const token = tokens[idx]
         if (token.info.trim() === 'mermaid') {
-          return '<pre class="mermaid">' + md.utils.escapeHtml(token.content) + '</pre>'
+          return '<pre v-pre class="mermaid">' + md.utils.escapeHtml(token.content) + '</pre>'
         }
         return defaultFence(tokens, idx, options, env, self)
       }
