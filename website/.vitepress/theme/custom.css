@@ -195,3 +195,8 @@
 .kb-editor-token-row input:focus { outline: 2px solid var(--vp-c-brand-1); outline-offset: 1px; }
 .kb-editor-token-form a { color: var(--vp-c-brand-1); }
 .kb-editor-quiet-button:disabled, .kb-editor-close:disabled, .kb-editor-entry-button:disabled, .kb-editor-auth button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* Keep diagram rendering independent of code-block styling. */
+.vp-doc pre.mermaid { white-space: pre-wrap; overflow-x: auto; padding: 12px 0; background: transparent; text-align: center; }
+.vp-doc pre.mermaid[data-mermaid-state="done"] svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.vp-doc pre.mermaid[data-mermaid-state="error"] { text-align: left; }
