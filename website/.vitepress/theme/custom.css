@@ -18,3 +18,172 @@
   overflow-y: hidden;
   padding: .25rem 0;
 }
+
+
+/* Inline Markdown editor */
+.kb-article-editor-entry {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin: 0 0 18px;
+  color: var(--vp-c-text-2);
+  font-size: 13px;
+}
+.kb-editor-entry-button,
+.kb-editor-save-button,
+.kb-editor-auth button {
+  border: 1px solid var(--vp-c-brand-1);
+  border-radius: 8px;
+  padding: 7px 13px;
+  background: var(--vp-c-brand-1);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+  transition: background .16s ease, border-color .16s ease, opacity .16s ease;
+}
+.kb-editor-entry-button:hover,
+.kb-editor-save-button:hover,
+.kb-editor-auth button:hover { background: var(--vp-c-brand-2); }
+.kb-editor-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2vh 2vw;
+  background: rgb(12 18 28 / 58%);
+  backdrop-filter: blur(7px);
+}
+.kb-editor-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(1680px, 96vw);
+  height: min(94vh, 1120px);
+  min-height: 420px;
+  overflow: hidden;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 16px;
+  background: var(--vp-c-bg);
+  color: var(--vp-c-text-1);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 28%);
+}
+.kb-editor-header,
+.kb-editor-footer,
+.kb-editor-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--vp-c-divider);
+}
+.kb-editor-heading { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.kb-editor-heading strong { font-size: 15px; }
+.kb-editor-heading span,
+.kb-editor-statusbar,
+.kb-editor-footer { color: var(--vp-c-text-2); font-size: 12px; }
+.kb-editor-heading span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-editor-header-actions,
+.kb-editor-auth,
+.kb-editor-footer > div,
+.kb-editor-status-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.kb-editor-dirty { color: var(--vp-c-warning-1); font-size: 12px; }
+.kb-editor-quiet-button,
+.kb-editor-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  padding: 7px 11px;
+  background: var(--vp-c-bg);
+  color: var(--vp-c-text-1);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.kb-editor-quiet-button:hover,
+.kb-editor-close:hover { border-color: var(--vp-c-brand-1); color: var(--vp-c-brand-1); }
+.kb-editor-close { width: 32px; height: 32px; padding: 0; font-size: 22px; }
+.kb-editor-statusbar { min-height: 44px; border-bottom: 1px solid var(--vp-c-divider); }
+.kb-editor-status-copy { min-width: 0; flex-wrap: wrap; }
+.kb-editor-status-copy a { color: var(--vp-c-brand-1); }
+.kb-editor-error { color: var(--vp-c-danger-1); }
+.kb-editor-auth { flex-shrink: 0; }
+.kb-editor-auth button { padding: 5px 10px; font-size: 12px; }
+.kb-editor-setup-notice {
+  margin: 10px 16px 0;
+  padding: 9px 12px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.kb-editor-setup-notice code { color: var(--vp-c-brand-1); }
+.kb-editor-mobile-tabs { display: none; }
+.kb-editor-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.kb-editor-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.kb-editor-source { border-right: 1px solid var(--vp-c-divider); }
+.kb-editor-pane-heading {
+  flex: 0 0 auto;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--vp-c-divider);
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+.kb-editor-codemirror { flex: 1; min-height: 0; overflow: auto; }
+.kb-editor-codemirror .cm-editor { height: 100%; background: var(--vp-c-bg); color: var(--vp-c-text-1); }
+.kb-editor-codemirror .cm-scroller { overflow: auto; font-family: var(--vp-font-family-mono); font-size: 13px; }
+.kb-editor-codemirror .cm-gutters { background: var(--vp-c-bg-soft); border-right: 1px solid var(--vp-c-divider); }
+.kb-editor-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px 28px 36px;
+}
+.kb-editor-preview img { max-width: 100%; height: auto; }
+.kb-editor-preview .mermaid { white-space: normal; }
+.kb-editor-preview .mermaid svg { max-width: 100%; height: auto; }
+.kb-editor-preview pre:not(.mermaid) { overflow: auto; }
+.kb-editor-loading { padding: 24px; color: var(--vp-c-text-2); font-size: 13px; }
+.kb-editor-footer { border-top: 1px solid var(--vp-c-divider); border-bottom: 0; }
+.kb-editor-save-button:disabled { opacity: .45; cursor: not-allowed; }
+@media (max-width: 760px) {
+  .kb-article-editor-entry { justify-content: flex-start; margin-bottom: 12px; }
+  .kb-editor-backdrop { padding: 0; }
+  .kb-editor-dialog { width: 100vw; height: 100dvh; min-height: 0; border: 0; border-radius: 0; }
+  .kb-editor-header { align-items: flex-start; padding: 11px 12px; }
+  .kb-editor-heading span { max-width: 42vw; font-size: 10px; }
+  .kb-editor-header-actions { gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .kb-editor-header-actions .kb-editor-quiet-button { padding: 6px 8px; font-size: 11px; }
+  .kb-editor-statusbar { align-items: flex-start; flex-direction: column; padding: 9px 12px; gap: 7px; }
+  .kb-editor-auth { width: 100%; justify-content: space-between; }
+  .kb-editor-mobile-tabs { display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--vp-c-divider); }
+  .kb-editor-mobile-tabs button { flex: 1; border: 1px solid var(--vp-c-divider); border-radius: 7px; padding: 7px; background: var(--vp-c-bg); color: var(--vp-c-text-2); }
+  .kb-editor-mobile-tabs button.active { border-color: var(--vp-c-brand-1); color: var(--vp-c-brand-1); }
+  .kb-editor-workspace { grid-template-columns: minmax(0, 1fr); }
+  .kb-editor-workspace .kb-editor-source,
+  .kb-editor-workspace .kb-editor-preview-pane { display: none; }
+  .kb-editor-workspace[data-active-tab="source"] .kb-editor-source,
+  .kb-editor-workspace[data-active-tab="preview"] .kb-editor-preview-pane { display: flex; }
+  .kb-editor-preview { padding: 14px 16px 28px; }
+  .kb-editor-footer { padding: 9px 12px; }
+  .kb-editor-footer > span { max-width: 48%; line-height: 1.45; }
+}
