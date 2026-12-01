@@ -7,9 +7,12 @@ const commit = 'c'.repeat(40)
 const base = 'http://127.0.0.1:4173/knowledge-base/'
 async function setup(page) {
   const state = { puts: [], status: 200, content: original, sha }
+  page.on('pageerror', error => console.error('Browser error:', error.message))
+  page.on('requestfailed', request => console.error('Request failed:', request.url(), request.failure()?.errorText))
   await page.route('https://api.github.com/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
+    if (request.method() === 'OPTIONS') return route.fulfill({status:204,headers:{'access-control-allow-origin':'*','access-control-allow-headers':'authorization,content-type,x-github-api-version,accept','access-control-allow-methods':'GET,PUT,OPTIONS'}})
     let data
     let status = 200
     if (path === '/user') data = {login:'zhanghuiwan'}
@@ -22,11 +25,13 @@ async function setup(page) {
         if (status === 200) { state.content = Buffer.from(request.postDataJSON().content,'base64').toString('utf8'); state.sha = nextSha }
       } else data = {type:'file',encoding:'base64',content:Buffer.from(state.content).toString('base64'),sha:state.sha}
     } else { status = 404; data = {} }
-    await route.fulfill({status,json:data,headers:{'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET,PUT,OPTIONS'}})
+    await route.fulfill({status,json:data,headers:{'access-control-allow-origin':'*','access-control-allow-headers':'authorization,content-type,x-github-api-version,accept','access-control-allow-methods':'GET,PUT,OPTIONS'}})
   })
   await page.goto(base + 'articles/deimv2/')
   await page.getByRole('button',{name:'网页内编辑'}).click()
-  await expect(page.locator('.cm-content')).toContainText('原文章')
+  await expect(page.getByRole('dialog',{name:'Markdown 文章编辑器'})).toBeVisible({timeout:15000})
+  await expect(page.locator('.kb-editor-status-copy')).toContainText('已加载最新版本',{timeout:15000})
+  await expect(page.locator('.cm-content')).toContainText('原文章',{timeout:15000})
   return state
 }
 async function authorize(page) {
@@ -48,7 +53,8 @@ test('actual article route, native editor link, preview, authorization and save'
   await edit(page,source)
   await expect(page.locator('.kb-editor-preview h1')).toHaveText('修改后的文章 🌱')
   await expect(page.locator('.kb-editor-preview table')).toBeVisible()
-  await expect(page.locator('.kb-editor-preview svg').first()).toBeVisible()
+  await expect(page.locator('.kb-editor-preview .katex').first()).toBeVisible()
+  await expect(page.locator('.kb-editor-preview pre.mermaid[data-mermaid-state="done"] svg')).toBeVisible({timeout:20000})
   await authorize(page)
   expect(state.puts).toHaveLength(0)
   await page.getByRole('button',{name:'保存到 GitHub'}).click()
@@ -90,4 +96,18 @@ test('mobile source and preview tabs, no editor on article overview', async ({pa
   await page.getByRole('button',{name:'关闭编辑器'}).click()
   await page.goto(base+'articles/')
   await expect(page.getByRole('button',{name:'网页内编辑'})).toHaveCount(0)
+})
+
+test('article Mermaid charts render on direct load and client-side navigation', async ({page}) => {
+  page.on('pageerror', error => console.error('Browser error:', error.message))
+  for (const [slug,count] of [['deimv2',6],['dinov3',27],['yolo11-yolo26',17],['rf-detr',17],['yolo11',13],['yolov1',5],['yolov2',5],['zgcm-1',4]]) {
+    await page.goto(base + 'articles/' + slug + '/')
+    await expect(page.getByRole('button',{name:'网页内编辑'})).toBeEnabled()
+    const diagrams = page.locator('.VPDoc .vp-doc pre.mermaid')
+    await expect(diagrams).toHaveCount(count)
+    await expect(page.locator('.VPDoc .vp-doc pre.mermaid[data-mermaid-state="done"] svg')).toHaveCount(count,{timeout:35000})
+    await expect(page.locator('.VPDoc .vp-doc pre.mermaid[data-mermaid-state="error"]')).toHaveCount(0)
+  }
+  await page.locator('.VPSidebar').getByRole('link',{name:'DEIMv2',exact:true}).click()
+  await expect(page.locator('.VPDoc .vp-doc pre.mermaid[data-mermaid-state="done"] svg')).toHaveCount(6,{timeout:35000})
 })
