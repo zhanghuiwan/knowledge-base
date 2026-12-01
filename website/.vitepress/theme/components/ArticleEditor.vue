@@ -5,7 +5,10 @@ import { basicSetup } from 'codemirror'
 import { markdown } from '@codemirror/lang-markdown'
 import { EditorView } from 'codemirror'
 import MarkdownIt from 'markdown-it'
-import mathjax3 from 'markdown-it-mathjax3'
+import texmath from 'markdown-it-texmath'
+import katex from 'katex'
+import 'katex/dist/katex.min.css'
+import { renderMermaid } from '../mermaid-renderer'
 import DOMPurify from 'dompurify'
 import { OWNER, REPOSITORY, BRANCH, articleSlug as slugFromPath, readArticle, verifyToken, saveArticleFile, GitHubError } from '../github-editor-api.mjs'
 import {
@@ -41,7 +44,7 @@ let previewGeneration = 0
 const editorHost = ref<HTMLElement | null>(null)
 const previewHost = ref<HTMLElement | null>(null)
 let editorView: EditorView | null = null
-let mermaidReady = false
+const hydrated = ref(false)
 
 const isDirty = computed(() => content.value !== originalContent.value)
 const busy = computed(() => loading.value || saving.value || authBusy.value)
@@ -52,7 +55,7 @@ const markdownRenderer = new MarkdownIt({
   breaks: false,
   typographer: false
 })
-markdownRenderer.use(mathjax3)
+markdownRenderer.use(texmath, { engine: katex, delimiters: 'dollars', katexOptions: { throwOnError: false, trust: false } })
 const defaultFence = markdownRenderer.renderer.rules.fence
 markdownRenderer.renderer.rules.fence = (tokens, index, options, env, self) => {
   const token = tokens[index]
@@ -74,7 +77,8 @@ async function renderPreview() {
   try {
     previewHtml.value = DOMPurify.sanitize(markdownRenderer.render(stripFrontmatter(content.value)), {
       FORBID_TAGS: ['iframe', 'object', 'embed', 'form', 'style', 'foreignObject'],
-      FORBID_ATTR: ['srcset']
+      FORBID_ATTR: ['srcset'],
+      ADD_TAGS: ['eq', 'eqn', 'section']
     })
   } catch {
     previewHtml.value = '<p>预览暂时无法渲染，Markdown 源码不受影响。</p>'
@@ -85,23 +89,7 @@ async function renderPreview() {
     link.setAttribute('target', '_blank')
     link.setAttribute('rel', 'noopener noreferrer')
   })
-  const nodes = previewHost.value?.querySelectorAll('pre.mermaid:not([data-processed])')
-  if (nodes && nodes.length) {
-    try {
-      const module = await import('mermaid')
-      if (!mermaidReady) {
-        module.default.initialize({
-          startOnLoad: false,
-          securityLevel: 'strict',
-          theme: 'default'
-        })
-        mermaidReady = true
-      }
-      if (generation === previewGeneration && isOpen.value) await module.default.run({ nodes: Array.from(nodes) })
-    } catch {
-      // Preserve the source and leave an invalid diagram visible as text.
-    }
-  }
+  if (previewHost.value) await renderMermaid(previewHost.value)
 }
 const previewHtml = ref('')
 
@@ -274,6 +262,7 @@ function beforeUnload(event: BeforeUnloadEvent) {
   event.returnValue = ''
 }
 onMounted(() => {
+  hydrated.value = true
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('beforeunload', beforeUnload)
 })
@@ -289,7 +278,7 @@ onBeforeUnmount(() => {
 <template>
   <div v-if="isArticle" class="kb-article-editor-entry">
     <span class="kb-article-editor-entry-label">发现内容需要调整？</span>
-    <button class="kb-editor-entry-button" type="button" @click="openEditor">
+    <button class="kb-editor-entry-button" type="button" :disabled="!hydrated" @click="openEditor">
       <span aria-hidden="true">✎</span>
       网页内编辑
     </button>
