@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vitepress'
 import { basicSetup } from 'codemirror'
 import { markdown } from '@codemirror/lang-markdown'
-import { EditorView } from '@codemirror/view'
+import { EditorView } from 'codemirror'
 import MarkdownIt from 'markdown-it'
 import mathjax3 from 'markdown-it-mathjax3'
 import { EDITOR_API_BASE } from '../editor-config'
@@ -366,7 +366,8 @@ onBeforeUnmount(() => {
         </main>
 
         <footer class="kb-editor-footer">
-          <span>保存将直接创建 GitHub Commit，并触发网站自动部署。</span>
+          <span v-if="apiConfigured">保存将直接创建 GitHub Commit，并触发网站自动部署。</span>
+            <span v-else>在线提交服务尚未配置；可下载 Markdown 或使用 GitHub 原生编辑。</span>
           <div>
             <button class="kb-editor-quiet-button" type="button" @click="closeEditor">取消</button>
             <button
