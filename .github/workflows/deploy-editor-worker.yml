@@ -1,0 +1,35 @@
+name: Deploy Article Editor Worker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'services/editor-worker/**'
+
+jobs:
+  deploy:
+    if: \${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' && secrets.GITHUB_OAUTH_CLIENT_ID != '' && secrets.GITHUB_OAUTH_CLIENT_SECRET != '' && secrets.EDITOR_SESSION_SECRET != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Deploy Worker
+        run: npx --yes wrangler@latest deploy --config services/editor-worker/wrangler.toml
+        env:
+          CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Configure OAuth and session secrets
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GITHUB_OAUTH_CLIENT_ID: \${{ secrets.GITHUB_OAUTH_CLIENT_ID }}
+          GITHUB_OAUTH_CLIENT_SECRET: \${{ secrets.GITHUB_OAUTH_CLIENT_SECRET }}
+          SESSION_SECRET: \${{ secrets.EDITOR_SESSION_SECRET }}
+        run: |
+          printf '%s' "$GITHUB_OAUTH_CLIENT_ID" | npx --yes wrangler@latest secret put GITHUB_OAUTH_CLIENT_ID --config services/editor-worker/wrangler.toml
+          printf '%s' "$GITHUB_OAUTH_CLIENT_SECRET" | npx --yes wrangler@latest secret put GITHUB_OAUTH_CLIENT_SECRET --config services/editor-worker/wrangler.toml
+          printf '%s' "$SESSION_SECRET" | npx --yes wrangler@latest secret put SESSION_SECRET --config services/editor-worker/wrangler.toml
