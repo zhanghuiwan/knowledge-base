@@ -7,7 +7,7 @@
 1. 用户通过网站阅读知识文章。
 2. AI 工具直接读取 GitHub 仓库中的 Markdown，检索知识并回答问题。
 
-网站只负责展示，不承担在线编辑、用户管理或内容存储职责。
+网站负责文章阅读，也提供受 GitHub 身份验证保护的在线 Markdown 编辑入口；Markdown 仍是唯一内容源，不引入数据库或第二份内容存储。
 
 ## 目录说明
 
@@ -43,11 +43,14 @@
 ## 网站维护规则
 
 1. 网站使用 VitePress，依赖和命令统一由根目录 `package.json` 管理。
-2. 网站只提供文章浏览、目录导航和全文搜索，不增加个人介绍、友链、评论、登录、在线编辑或数据库功能，除非用户明确提出。
+2. 网站提供文章浏览、目录导航、全文搜索，以及用户明确要求的网页内 Markdown 编辑和 GitHub 原生编辑入口；不增加个人介绍、友链、评论或数据库。
 3. 页面布局和视觉调整遵循 `skills/website-design.md`。
 4. 修改文章显示样式时优先调整 `website/.vitepress/theme/custom.css`，不要为了小改动引入大型 UI 框架。
 5. 保持桌面端阅读体验，同时确保窄屏下导航、代码块、表格和公式可用。
 6. GitHub Pages 项目站点的 `base` 当前配置为 `/knowledge-base/`。如果仓库改名或改为自定义域名，必须同步检查该配置。
+7. 网页内编辑只能修改 `website/articles/<slug>/index.md`；GitHub OAuth Client Secret、Session Secret 和任何访问令牌不得进入前端代码、静态资源或 Git 仓库。
+8. 网页内编辑的 GitHub 写入必须经 `services/editor-worker/` 服务端完成，验证允许的 GitHub 用户、来源站点和文章路径，并使用文件 SHA 做冲突检测。
+9. 编辑器预览不得改变 Markdown 原文；不要将渲染后的 HTML 作为文章内容提交。
 
 ## 完成任务前的检查
 
