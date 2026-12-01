@@ -1,10 +1,14 @@
 import DefaultTheme from 'vitepress/theme'
-import { onMounted, nextTick, watch } from 'vue'
+import { h, onMounted, nextTick, watch } from 'vue'
 import { useRoute } from 'vitepress'
+import ArticleEditor from './components/ArticleEditor.vue'
 import './custom.css'
 
 export default {
   extends: DefaultTheme,
+  Layout: () => h(DefaultTheme.Layout, null, {
+    'doc-before': () => h(ArticleEditor)
+  }),
   setup() {
     const route = useRoute()
     let mermaid
