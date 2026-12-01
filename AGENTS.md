@@ -2,10 +2,11 @@
 
 ## 项目目标
 
-本项目是一个以 Markdown 为唯一知识内容来源的个人知识库，只有两个用途：
+本项目是一个以 Markdown 为唯一知识内容来源的个人知识库，主要提供三种能力：
 
 1. 用户通过网站阅读知识文章。
-2. AI 工具直接读取 GitHub 仓库中的 Markdown，检索知识并回答问题。
+2. 用户在文章页通过网页内编辑器或 GitHub 原生编辑器修改文章。
+3. AI 工具直接读取 GitHub 仓库中的 Markdown，检索知识并回答问题。
 
 网站负责文章阅读，也提供受 GitHub 身份验证保护的在线 Markdown 编辑入口；Markdown 仍是唯一内容源，不引入数据库或第二份内容存储。
 
@@ -16,6 +17,7 @@
 - `website/articles/`：所有文章统一放在这里，不按领域建立分类目录。
 - `website/.vitepress/`：网站配置、主题和样式。
 - `.github/workflows/`：GitHub Actions 构建与发布流程。
+- `services/editor-worker/`：网页内编辑器的 GitHub OAuth 与安全提交服务。
 
 ## 任务指引
 
