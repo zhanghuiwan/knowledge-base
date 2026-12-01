@@ -45,6 +45,15 @@ npm run preview
 4. 更新 `website/articles/index.md` 和 `website/.vitepress/config.mts` 中的侧边栏。
 5. 执行 `npm run build` 检查。
 
+## 在线文章编辑
+
+文章页提供两个入口：
+
+- **网页内编辑**：双栏 Markdown 编辑器，支持实时预览、下载和通过安全编辑服务提交 GitHub。
+- **在 GitHub 上编辑本文**：使用 VitePress Edit Link 跳转 GitHub 原生编辑器。
+
+Markdown 仍然是唯一内容源。网页内提交服务位于 `services/editor-worker/`，部署与 OAuth 配置请阅读其中的 README。未配置 Worker 时，网页内编辑仍可预览和下载，保存可使用 GitHub 原生编辑入口。
+
 ## 发布
 
 推送到 `main` 分支后，GitHub Actions 会自动安装依赖、构建 VitePress 并部署到 GitHub Pages。
