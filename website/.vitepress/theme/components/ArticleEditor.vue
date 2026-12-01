@@ -352,6 +352,7 @@ onBeforeUnmount(() => {
         <div v-if="!apiConfigured" class="kb-editor-setup-notice">
           当前已支持 Markdown 编辑、实时预览和下载。要直接提交到 GitHub，需要先部署仓库中的
           <code>services/editor-worker</code>，再配置 <code>editor-config.ts</code>。
+          <a href="https://github.com/zhanghuiwan/knowledge-base/blob/main/services/editor-worker/README.md" target="_blank" rel="noopener noreferrer">查看部署说明</a>。
           在此之前，可以使用右上角的 GitHub 原生编辑入口保存。
         </div>
 
