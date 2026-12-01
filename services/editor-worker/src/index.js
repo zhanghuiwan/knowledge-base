@@ -70,7 +70,7 @@ function withCors(response, request, env) {
   });
 }
 
-function isAllowedArticlePath(path) {
+export function isAllowedArticlePath(path) {
   return typeof path === 'string' &&
     !path.includes('..') &&
     !path.includes('\\') &&
