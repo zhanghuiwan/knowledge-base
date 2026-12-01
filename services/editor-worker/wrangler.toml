@@ -1,0 +1,11 @@
+name = "knowledge-base-editor"
+main = "src/index.js"
+compatibility_date = "2025-03-01"
+workers_dev = true
+
+[vars]
+GITHUB_OWNER = "zhanghuiwan"
+GITHUB_REPO = "knowledge-base"
+GITHUB_BRANCH = "main"
+GITHUB_ALLOWED_USER = "zhanghuiwan"
+SITE_URL = "https://zhanghuiwan.github.io/knowledge-base"
