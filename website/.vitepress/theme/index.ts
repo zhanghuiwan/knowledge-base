@@ -1,28 +1,40 @@
 import DefaultTheme from 'vitepress/theme'
-import { h, onMounted, nextTick, watch } from 'vue'
+import { defineComponent, h, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute } from 'vitepress'
 import ArticleEditor from './components/ArticleEditor.vue'
+import { renderMermaid } from './mermaid-renderer'
 import './custom.css'
 
-export default {
-  extends: DefaultTheme,
-  Layout: () => h(DefaultTheme.Layout, null, {
-    'doc-before': () => h(ArticleEditor)
-  }),
+const Layout = defineComponent({
+  name: 'KnowledgeBaseLayout',
   setup() {
     const route = useRoute()
-    let mermaid
-    const renderDiagrams = async () => {
+    let observer: MutationObserver | undefined
+    let scheduled = false
+    const render = async () => {
+      scheduled = false
       await nextTick()
-      if (!mermaid) {
-        const module = await import('mermaid')
-        mermaid = module.default
-        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'default' })
-      }
-      const nodes = document.querySelectorAll('.mermaid:not([data-processed])')
-      if (nodes.length) await mermaid.run({ nodes: Array.from(nodes) })
+      const doc = document.querySelector('.VPDoc .vp-doc')
+      if (doc) await renderMermaid(doc)
     }
-    onMounted(renderDiagrams)
-    watch(() => route.path, renderDiagrams)
+    const schedule = () => {
+      if (scheduled) return
+      scheduled = true
+      void render()
+    }
+    onMounted(() => {
+      observer = new MutationObserver(() => {
+        if (document.querySelector('.VPDoc .vp-doc pre.mermaid:not([data-mermaid-state])')) schedule()
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+      schedule()
+    })
+    watch(() => route.path, schedule, { flush: 'post' })
+    onBeforeUnmount(() => observer?.disconnect())
+    return () => h(DefaultTheme.Layout, null, {
+      'doc-before': () => h(ArticleEditor)
+    })
   }
-}
+})
+
+export default { extends: DefaultTheme, Layout }
