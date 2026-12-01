@@ -204,6 +204,12 @@ function consumeAuthFragment() {
   window.history.replaceState(null, '', window.location.pathname + window.location.search)
 }
 
+async function reloadArticle() {
+  if (isDirty.value && !window.confirm('重新加载将丢弃当前未保存的修改，确定继续吗？')) return
+  destroyEditor()
+  await loadArticle()
+}
+
 async function saveArticle() {
   if (!API_BASE) {
     errorMessage.value = '网页内保存服务尚未配置。请先部署 services/editor-worker，并在 editor-config.ts 中填写 Worker 地址。'
@@ -318,6 +324,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="kb-editor-header-actions">
             <span v-if="isDirty" class="kb-editor-dirty">未保存</span>
+            <button class="kb-editor-quiet-button" type="button" @click="reloadArticle">重新加载</button>
             <button class="kb-editor-quiet-button" type="button" @click="downloadMarkdown">下载 Markdown</button>
             <a class="kb-editor-quiet-button" :href="githubEditUrl" target="_blank" rel="noopener noreferrer">
               GitHub 原生编辑
@@ -361,7 +368,7 @@ onBeforeUnmount(() => {
           </section>
           <section class="kb-editor-pane kb-editor-preview-pane">
             <div class="kb-editor-pane-heading">实时预览</div>
-            <article ref="previewHost" class="kb-editor-preview" v-html="previewHtml"></article>
+            <article ref="previewHost" class="kb-editor-preview vp-doc" v-html="previewHtml"></article>
           </section>
         </main>
 
