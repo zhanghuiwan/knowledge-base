@@ -39,6 +39,18 @@ npx wrangler@latest deploy --config services/editor-worker/wrangler.toml
 
 The first deploy creates a \`workers.dev\` URL. Keep it for the next steps.
 
+You can deploy with Wrangler directly, or configure GitHub repository secrets and run the **Deploy Article Editor Worker** workflow from the Actions tab.
+
+For the workflow route, add these repository secrets under Settings → Secrets and variables → Actions:
+
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
+- `GITHUB_OAUTH_CLIENT_ID`
+- `GITHUB_OAUTH_CLIENT_SECRET`
+- `EDITOR_SESSION_SECRET`
+
+Then run the workflow manually. It deploys the Worker and uploads the three Worker secrets to Cloudflare. The secrets are not written to the repository.
+
 ## 3. Configure secrets
 
 Run these commands from the repository root, replacing the values locally:
