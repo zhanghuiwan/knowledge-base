@@ -1013,7 +1013,8 @@ YOLO11 使用 Decoupled Head。
 将分类和边界框回归分开。
 
 ```mermaid
-flowchart TD    A["P3 / P4 / P5 Features"] --> B["Detection Head"]
+flowchart TD
+    A["P3 / P4 / P5 Features"] --> B["Detection Head"]
     B --> C["Box Regression Branch"]
     B --> D["Classification Branch"]
     C --> E["DFL + Box Decode"]

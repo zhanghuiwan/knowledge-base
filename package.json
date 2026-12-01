@@ -7,7 +7,8 @@
     "dev": "vitepress dev website",
     "build": "vitepress build website",
     "preview": "vitepress preview website",
-    "test:editor": "node --test services/editor-worker/test/*.test.mjs"
+    "test:editor": "node --test tests/editor-api.test.mjs",
+    "test:editor:browser": "playwright test tests/editor-browser.spec.mjs"
   },
   "devDependencies": {
     "vitepress": "1.6.4",
@@ -15,6 +16,10 @@
     "markdown-it-mathjax3": "^4.3.2",
     "codemirror": "^6.0.1",
     "@codemirror/lang-markdown": "^6.3.2",
-    "markdown-it": "^14.1.0"
+    "markdown-it": "^14.1.0",
+    "dompurify": "^3.3.0",
+    "@playwright/test": "^1.56.1",
+    "katex": "^0.16.22",
+    "markdown-it-texmath": "1.0.0"
   }
 }
