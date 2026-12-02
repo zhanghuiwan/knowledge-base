@@ -44,6 +44,8 @@ let previewGeneration = 0
 const editorHost = ref<HTMLElement | null>(null)
 const previewHost = ref<HTMLElement | null>(null)
 let editorView: EditorView | null = null
+let scrollSyncing = false
+let scrollSyncFrame = 0
 const hydrated = ref(false)
 
 const isDirty = computed(() => content.value !== originalContent.value)
@@ -59,12 +61,28 @@ markdownRenderer.use(texmath, { engine: katex, delimiters: 'dollars', katexOptio
 const defaultFence = markdownRenderer.renderer.rules.fence
 markdownRenderer.renderer.rules.fence = (tokens, index, options, env, self) => {
   const token = tokens[index]
+  const sourceLine = token.map ? ' data-source-line="' + (token.map[0] + 1) + '"' : ''
   if (token.info.trim() === 'mermaid') {
-    return '<pre class="mermaid">' + markdownRenderer.utils.escapeHtml(token.content) + '</pre>'
+    return '<pre class="mermaid"' + sourceLine + '>' + markdownRenderer.utils.escapeHtml(token.content) + '</pre>'
   }
-  return defaultFence
+  const html = defaultFence
     ? defaultFence(tokens, index, options, env, self)
     : self.renderToken(tokens, index, options)
+  return sourceLine ? html.replace('<pre>', '<pre' + sourceLine + '>') : html
+}
+
+// Attach Markdown source line numbers to rendered block elements. This lets the
+// editor and preview follow the same semantic position rather than matching
+// their unrelated scroll-height percentages.
+for (const rule of ['paragraph_open', 'heading_open', 'blockquote_open', 'bullet_list_open', 'ordered_list_open', 'list_item_open', 'table_open', 'thead_open', 'tbody_open', 'tr_open', 'hr']) {
+  const originalRule = markdownRenderer.renderer.rules[rule]
+  markdownRenderer.renderer.rules[rule] = (tokens, index, options, env, self) => {
+    const token = tokens[index]
+    if (token.map) token.attrSet('data-source-line', String(token.map[0] + 1))
+    return originalRule
+      ? originalRule(tokens, index, options, env, self)
+      : self.renderToken(tokens, index, options)
+  }
 }
 
 function stripFrontmatter(value: string) {
@@ -74,11 +92,13 @@ function stripFrontmatter(value: string) {
 async function renderPreview() {
   if (!isOpen.value) return
   const generation = ++previewGeneration
+  const previousScrollTop = previewHost.value?.scrollTop ?? 0
   try {
     previewHtml.value = DOMPurify.sanitize(markdownRenderer.render(stripFrontmatter(content.value)), {
       FORBID_TAGS: ['iframe', 'object', 'embed', 'form', 'style', 'foreignObject'],
       FORBID_ATTR: ['srcset'],
-      ADD_TAGS: ['eq', 'eqn', 'section']
+      ADD_TAGS: ['eq', 'eqn', 'section'],
+      ADD_ATTR: ['data-source-line']
     })
   } catch {
     previewHtml.value = '<p>预览暂时无法渲染，Markdown 源码不受影响。</p>'
@@ -89,11 +109,83 @@ async function renderPreview() {
     link.setAttribute('target', '_blank')
     link.setAttribute('rel', 'noopener noreferrer')
   })
-  if (previewHost.value) await renderMermaid(previewHost.value)
+  if (previewHost.value) {
+    await renderMermaid(previewHost.value)
+    previewHost.value.scrollTop = Math.min(previousScrollTop, previewHost.value.scrollHeight - previewHost.value.clientHeight)
+  }
 }
 const previewHtml = ref('')
 
+function releaseScrollSync() {
+  if (scrollSyncFrame) window.cancelAnimationFrame(scrollSyncFrame)
+  scrollSyncFrame = 0
+  scrollSyncing = false
+}
+
+function withScrollSync(action: () => void) {
+  if (scrollSyncing) return
+  scrollSyncing = true
+  action()
+  if (scrollSyncFrame) window.cancelAnimationFrame(scrollSyncFrame)
+  scrollSyncFrame = window.requestAnimationFrame(releaseScrollSync)
+}
+
+function previewBlocks() {
+  if (!previewHost.value) return []
+  return Array.from(previewHost.value.querySelectorAll<HTMLElement>('[data-source-line]'))
+    .map(element => ({ element, line: Number(element.dataset.sourceLine) }))
+    .filter(item => Number.isFinite(item.line))
+}
+
+function syncPreviewFromSource() {
+  if (!editorView || !previewHost.value || scrollSyncing) return
+  const block = editorView.lineBlockAtHeight(editorView.scrollDOM.scrollTop)
+  const line = editorView.state.doc.lineAt(block.from).number
+  const blocks = previewBlocks()
+  let target: HTMLElement | undefined
+  for (const item of blocks) {
+    if (item.line > line) break
+    target = item.element
+  }
+  if (!target) return
+  withScrollSync(() => {
+    const top = target!.getBoundingClientRect().top - previewHost.value!.getBoundingClientRect().top + previewHost.value!.scrollTop
+    previewHost.value!.scrollTop = Math.max(0, top - 12)
+  })
+}
+
+function syncSourceFromPreview() {
+  if (!editorView || !previewHost.value || scrollSyncing) return
+  const viewportTop = previewHost.value.getBoundingClientRect().top + 20
+  const blocks = previewBlocks()
+  let target = blocks[0]
+  for (const item of blocks) {
+    if (item.element.getBoundingClientRect().top > viewportTop) break
+    target = item
+  }
+  if (!target) return
+  const lineNumber = Math.min(Math.max(1, target.line), editorView.state.doc.lines)
+  const position = editorView.state.doc.line(lineNumber).from
+  withScrollSync(() => {
+    editorView!.dispatch({
+      effects: EditorView.scrollIntoView(position, { y: 'start', yMargin: 12 })
+    })
+  })
+}
+
+function attachScrollSync() {
+  editorView?.scrollDOM.addEventListener('scroll', syncPreviewFromSource, { passive: true })
+  previewHost.value?.addEventListener('scroll', syncSourceFromPreview, { passive: true })
+}
+
+function detachScrollSync() {
+  editorView?.scrollDOM.removeEventListener('scroll', syncPreviewFromSource)
+  previewHost.value?.removeEventListener('scroll', syncSourceFromPreview)
+  releaseScrollSync()
+}
+
 function destroyEditor() {
+  detachScrollSync()
   editorView?.destroy()
   editorView = null
 }
@@ -114,6 +206,7 @@ async function createEditor() {
     ],
     parent: editorHost.value
   })
+  attachScrollSync()
 }
 
 async function loadArticle() {
@@ -277,10 +370,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-if="isArticle" class="kb-article-editor-entry">
-    <span class="kb-article-editor-entry-label">发现内容需要调整？</span>
-    <button class="kb-editor-entry-button" type="button" :disabled="!hydrated" @click="openEditor">
-      <span aria-hidden="true">✎</span>
-      网页内编辑
+    <button class="kb-editor-nav-button" type="button" :disabled="!hydrated" aria-label="网页内编辑" title="网页内编辑本文" @click="openEditor">
+      <svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="none">
+        <path d="M11.9 2.1a1.6 1.6 0 0 1 2.2 2.2L6 12.4l-3.2.8.8-3.2 8.3-7.9Z" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="m10.7 3.3 2 2" stroke="currentColor" stroke-width="1.35"/>
+      </svg>
+      <span class="kb-editor-nav-label">编辑本文</span>
     </button>
   </div>
 
@@ -289,79 +384,61 @@ onBeforeUnmount(() => {
       <section class="kb-editor-dialog" role="dialog" aria-modal="true" aria-label="Markdown 文章编辑器">
         <header class="kb-editor-header">
           <div class="kb-editor-heading">
-            <strong>编辑文章</strong>
-            <span>{{ articlePath }}</span>
+            <div class="kb-editor-heading-title">
+              <strong>编辑文章</strong>
+              <span v-if="isDirty" class="kb-editor-dirty">未保存</span>
+            </div>
+            <span class="kb-editor-heading-path" :title="articlePath">{{ articlePath }}</span>
+            <span class="kb-editor-status" :class="{ 'kb-editor-error': errorMessage }" :title="errorMessage || statusMessage">
+              {{ loading ? '正在加载…' : errorMessage || statusMessage || 'Markdown 源文件是唯一内容来源' }}
+            </span>
+            <a v-if="commitUrl" class="kb-editor-commit-link" :href="commitUrl" target="_blank" rel="noopener noreferrer">查看 Commit</a>
+            <span v-if="isAuthenticated" class="kb-editor-auth-state">已授权：{{ OWNER }}</span>
+            <span v-else class="kb-editor-auth-state">未授权</span>
           </div>
+
           <div class="kb-editor-header-actions">
-            <span v-if="isDirty" class="kb-editor-dirty">未保存</span>
-            <button class="kb-editor-quiet-button" type="button"  :disabled="busy" @click="reloadArticle">重新加载</button>
-            <button class="kb-editor-quiet-button" type="button"  :disabled="loading || !fileSha" @click="downloadMarkdown">下载 Markdown</button>
-            <a class="kb-editor-quiet-button" :href="githubEditUrl" target="_blank" rel="noopener noreferrer">
-              GitHub 原生编辑
-            </a>
-            <button class="kb-editor-close" type="button" aria-label="关闭编辑器"  :disabled="busy" @click="closeEditor">×</button>
+            <nav class="kb-editor-mobile-tabs" aria-label="编辑器视图">
+              <button :class="{ active: activeTab === 'source' }" type="button" @click="activeTab = 'source'">源码</button>
+              <button :class="{ active: activeTab === 'preview' }" type="button" @click="activeTab = 'preview'">预览</button>
+            </nav>
+            <button class="kb-editor-quiet-button" type="button" :disabled="busy" title="重新加载文章" @click="reloadArticle">重载</button>
+            <button class="kb-editor-quiet-button" type="button" :disabled="loading || !fileSha" title="下载 Markdown" @click="downloadMarkdown">下载</button>
+            <a class="kb-editor-quiet-button" :href="githubEditUrl" target="_blank" rel="noopener noreferrer" title="在 GitHub 上原生编辑本文">GitHub</a>
+            <button v-if="!isAuthenticated" class="kb-editor-quiet-button" type="button" :disabled="busy" @click="openAuthorization">授权</button>
+            <button v-else class="kb-editor-quiet-button" type="button" :disabled="busy" @click="logout">退出</button>
+            <button class="kb-editor-save-button" type="button" :disabled="busy || !fileSha || !isDirty" @click="saveArticle">
+              {{ saving ? '保存中' : isAuthenticated ? '保存' : '授权后保存' }}
+            </button>
+            <button class="kb-editor-close" type="button" aria-label="关闭编辑器" :disabled="busy" @click="closeEditor">×</button>
           </div>
+
+          <form v-if="showAuth" class="kb-editor-auth-popover" @submit.prevent="authorize">
+            <label for="kb-editor-pat">GitHub 细粒度访问令牌</label>
+            <div class="kb-editor-token-row">
+              <input id="kb-editor-pat" ref="tokenInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" required :disabled="authBusy" />
+              <button class="kb-editor-entry-button" type="submit" :disabled="authBusy">{{ authBusy ? '验证中…' : '验证身份' }}</button>
+              <button class="kb-editor-quiet-button" type="button" :disabled="authBusy" @click="showAuth = false">取消</button>
+            </div>
+            <span>仅在当前网页运行内存中保留，不写入本地存储或仓库。令牌可写整个授权仓库，请仅授权 knowledge-base。</span>
+            <div>
+              <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">创建令牌</a>
+              <span aria-hidden="true"> · </span>
+              <a href="https://github.com/zhanghuiwan/knowledge-base/blob/main/README.md#在线文章编辑" target="_blank" rel="noopener noreferrer">配置说明</a>
+            </div>
+          </form>
         </header>
 
-        <div class="kb-editor-statusbar">
-          <div class="kb-editor-status-copy">
-            <span v-if="loading">正在加载文章…</span>
-            <span v-else-if="errorMessage" class="kb-editor-error">{{ errorMessage }}</span>
-            <span v-else>{{ statusMessage || 'Markdown 源文件是唯一内容来源' }}</span>
-            <a v-if="commitUrl" :href="commitUrl" target="_blank" rel="noopener noreferrer">查看本次 Commit</a>
-          </div>
-          <div class="kb-editor-auth">
-            <span v-if="isAuthenticated">已授权：{{ OWNER }}</span>
-            <span v-else>未授权 · 可直接预览</span>
-            <button v-if="!isAuthenticated" type="button" :disabled="busy" @click="openAuthorization">编辑授权</button>
-            <button v-else type="button" :disabled="busy" @click="logout">退出授权</button>
-          </div>
-        </div>
-
-        <form v-if="showAuth" class="kb-editor-setup-notice kb-editor-token-form" @submit.prevent="authorize">
-          <label for="kb-editor-pat">GitHub 细粒度访问令牌</label>
-          <div class="kb-editor-token-row">
-            <input id="kb-editor-pat" ref="tokenInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" required :disabled="authBusy" />
-            <button class="kb-editor-entry-button" type="submit" :disabled="authBusy">{{ authBusy ? '验证中…' : '验证身份' }}</button>
-            <button class="kb-editor-quiet-button" type="button" :disabled="authBusy" @click="showAuth = false">取消</button>
-          </div>
-          <span>仅在当前网页运行内存中保留，不写入本地存储或仓库。令牌可写整个授权仓库，请仅授权 knowledge-base。</span>
-          <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">创建令牌</a> ·
-          <a href="https://github.com/zhanghuiwan/knowledge-base/blob/main/README.md#在线文章编辑" target="_blank" rel="noopener noreferrer">配置说明</a>
-        </form>
-
-        <nav class="kb-editor-mobile-tabs" aria-label="编辑器视图">
-          <button :class="{ active: activeTab === 'source' }" type="button" @click="activeTab = 'source'">Markdown 源码</button>
-          <button :class="{ active: activeTab === 'preview' }" type="button" @click="activeTab = 'preview'">实时预览</button>
-        </nav>
-
         <main class="kb-editor-workspace" :data-active-tab="activeTab">
-          <section class="kb-editor-pane kb-editor-source">
-            <div class="kb-editor-pane-heading">Markdown 源码</div>
+          <section class="kb-editor-pane kb-editor-source" aria-label="Markdown 源码">
             <div v-if="loading" class="kb-editor-loading">正在从 GitHub 读取文章…</div>
             <div v-else-if="fileSha" ref="editorHost" class="kb-editor-codemirror"></div>
             <div v-else class="kb-editor-loading">未能加载文章，请重新加载。</div>
           </section>
-          <section class="kb-editor-pane kb-editor-preview-pane">
-            <div class="kb-editor-pane-heading">实时预览</div>
+          <section class="kb-editor-pane kb-editor-preview-pane" aria-label="实时预览">
             <article ref="previewHost" class="kb-editor-preview vp-doc" v-html="previewHtml"></article>
           </section>
         </main>
-
-        <footer class="kb-editor-footer">
-          <span>保存直接创建 GitHub Commit；发布状态以 GitHub Actions 为准。</span>
-          <div>
-            <button class="kb-editor-quiet-button" type="button"  :disabled="busy" @click="closeEditor">取消</button>
-            <button
-              class="kb-editor-save-button"
-              type="button"
-              :disabled="busy || !fileSha || !isDirty"
-              @click="saveArticle"
-            >
-              {{ saving ? '正在保存…' : isAuthenticated ? '保存到 GitHub' : '授权后保存' }}
-            </button>
-          </div>
-        </footer>
       </section>
     </div>
   </Teleport>
