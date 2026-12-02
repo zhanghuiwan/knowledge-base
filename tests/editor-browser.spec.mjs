@@ -5,8 +5,8 @@ const sha = 'a'.repeat(40)
 const nextSha = 'b'.repeat(40)
 const commit = 'c'.repeat(40)
 const base = 'http://127.0.0.1:4173/knowledge-base/'
-async function setup(page) {
-  const state = { puts: [], status: 200, content: original, sha }
+async function setup(page, initialContent = original) {
+  const state = { puts: [], status: 200, content: initialContent, sha }
   page.on('pageerror', error => console.error('Browser error:', error.message))
   page.on('requestfailed', request => console.error('Request failed:', request.url(), request.failure()?.errorText))
   await page.route('https://api.github.com/**', async route => {
@@ -28,6 +28,8 @@ async function setup(page) {
     await route.fulfill({status,json:data,headers:{'access-control-allow-origin':'*','access-control-allow-headers':'authorization,content-type,x-github-api-version,accept','access-control-allow-methods':'GET,PUT,OPTIONS'}})
   })
   await page.goto(base + 'articles/deimv2/')
+  await expect(page.locator('.VPNavBar .kb-article-editor-entry')).toHaveCount(1)
+  await expect(page.locator('.VPDoc .kb-article-editor-entry')).toHaveCount(0)
   await page.getByRole('button',{name:'网页内编辑'}).click()
   await expect(page.getByRole('dialog',{name:'Markdown 文章编辑器'})).toBeVisible({timeout:15000})
   await expect(page.locator('.kb-editor-status-copy')).toContainText('已加载最新版本',{timeout:15000})
@@ -35,7 +37,7 @@ async function setup(page) {
   return state
 }
 async function authorize(page) {
-  await page.getByRole('button',{name:'编辑授权'}).click()
+  await page.getByRole('button',{name:'授权',exact:true}).click()
   await page.getByLabel('GitHub 细粒度访问令牌').fill(token)
   await page.getByRole('button',{name:'验证身份'}).click()
   await expect(page.getByText('已授权：zhanghuiwan')).toBeVisible()
@@ -48,16 +50,20 @@ async function edit(page, value) {
 }
 test('actual article route, native editor link, preview, authorization and save', async ({page}) => {
   const state = await setup(page)
-  await expect(page.getByRole('link',{name:'GitHub 原生编辑'})).toHaveAttribute('href','https://github.com/zhanghuiwan/knowledge-base/edit/main/website/articles/deimv2/index.md')
+  await expect(page.getByRole('dialog').getByRole('link',{name:'GitHub'})).toHaveAttribute('href','https://github.com/zhanghuiwan/knowledge-base/edit/main/website/articles/deimv2/index.md')
   const source = '# 修改后的文章 🌱\n\n$$x^2$$\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n~~~mermaid\nflowchart TD\n A --> B\n~~~\n'
   await edit(page,source)
   await expect(page.locator('.kb-editor-preview h1')).toHaveText('修改后的文章 🌱')
   await expect(page.locator('.kb-editor-preview table')).toBeVisible()
   await expect(page.locator('.kb-editor-preview .katex').first()).toBeVisible()
   await expect(page.locator('.kb-editor-preview pre.mermaid[data-mermaid-state="done"] svg')).toBeVisible({timeout:20000})
+  await expect(page.locator('.kb-editor-header')).toContainText('GitHub')
+  await expect(page.locator('.kb-editor-statusbar')).toHaveCount(0)
+  await expect(page.locator('.kb-editor-footer')).toHaveCount(0)
+  await expect(page.locator('.kb-editor-pane-heading')).toHaveCount(0)
   await authorize(page)
   expect(state.puts).toHaveLength(0)
-  await page.getByRole('button',{name:'保存到 GitHub'}).click()
+  await page.getByRole('button',{name:'保存',exact:true}).click()
   await expect(page.getByRole('link',{name:'查看本次 Commit'})).toHaveAttribute('href','https://github.com/zhanghuiwan/knowledge-base/commit/'+commit)
   expect(state.puts).toHaveLength(1)
   expect(state.puts[0].auth).toBe('Bearer '+token)
@@ -84,13 +90,13 @@ test('conflict and expired token keep unsaved text, reload asks before discard',
   await expect(page.getByText(/令牌无效或已过期/)).toBeVisible()
   await expect(page.getByText('未授权 · 可直接预览')).toBeVisible()
   page.once('dialog',d=>d.dismiss())
-  await page.getByRole('button',{name:'重新加载'}).click()
+  await page.getByRole('button',{name:'重载'}).click()
   await expect(page.locator('.cm-content')).toContainText('不可丢失的修改')
 })
 test('mobile source and preview tabs, no editor on article overview', async ({page}) => {
   await page.setViewportSize({width:390,height:844})
   await setup(page)
-  await page.getByRole('button',{name:'实时预览',exact:true}).click()
+  await page.getByRole('button',{name:'预览',exact:true}).click()
   await expect(page.locator('.kb-editor-preview h1')).toHaveText('原文章')
   await expect(page.locator('.cm-content')).not.toBeVisible()
   await page.getByRole('button',{name:'关闭编辑器'}).click()
@@ -110,4 +116,30 @@ test('article Mermaid charts render on direct load and client-side navigation', 
   }
   await page.locator('.VPSidebar').getByRole('link',{name:'DEIMv2',exact:true}).click()
   await expect(page.locator('.VPDoc .vp-doc pre.mermaid[data-mermaid-state="done"] svg')).toHaveCount(6,{timeout:35000})
+})
+
+
+test('source and preview panes synchronize scrolling in both directions', async ({page}) => {
+  const longMarkdown = '# Scroll sync test\n\n' + Array.from({length: 70}, (_, i) =>
+    '## Section ' + (i + 1) + '\n\n' +
+    ('This is a paragraph used to verify source-to-preview position mapping. It contains enough text to create a readable block.\\n\\n').repeat(2) +
+    '\`\`\`text\nLine one\nLine two\nLine three\n\`\`\`\n'
+  ).join('\n')
+  await setup(page, longMarkdown)
+  const sourceScroller = page.locator('.cm-scroller')
+  const preview = page.locator('.kb-editor-preview')
+  await expect(sourceScroller).toBeVisible()
+  await expect(preview).toBeVisible()
+
+  await sourceScroller.evaluate(element => {
+    element.scrollTop = element.scrollHeight * 0.48
+    element.dispatchEvent(new Event('scroll'))
+  })
+  await expect.poll(() => preview.evaluate(element => element.scrollTop)).toBeGreaterThan(200)
+
+  await preview.evaluate(element => {
+    element.scrollTop = element.scrollHeight * 0.78
+    element.dispatchEvent(new Event('scroll'))
+  })
+  await expect.poll(() => sourceScroller.evaluate(element => element.scrollTop)).toBeGreaterThan(200)
 })
