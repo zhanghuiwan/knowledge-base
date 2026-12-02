@@ -44,8 +44,9 @@ let previewGeneration = 0
 const editorHost = ref<HTMLElement | null>(null)
 const previewHost = ref<HTMLElement | null>(null)
 let editorView: EditorView | null = null
-let scrollSyncing = false
-let scrollSyncFrame = 0
+type ScrollPane = 'source' | 'preview'
+type PendingProgrammaticScroll = { expectedTop: number; timer: ReturnType<typeof setTimeout> }
+const pendingProgrammaticScroll: Partial<Record<ScrollPane, PendingProgrammaticScroll>> = {}
 const hydrated = ref(false)
 
 const isDirty = computed(() => content.value !== originalContent.value)
@@ -111,23 +112,44 @@ async function renderPreview() {
   })
   if (previewHost.value) {
     await renderMermaid(previewHost.value)
-    previewHost.value.scrollTop = Math.min(previousScrollTop, previewHost.value.scrollHeight - previewHost.value.clientHeight)
+    const nextScrollTop = Math.min(previousScrollTop, previewHost.value.scrollHeight - previewHost.value.clientHeight)
+    if (Math.abs(previewHost.value.scrollTop - nextScrollTop) > 1) {
+      previewHost.value.scrollTop = nextScrollTop
+      markProgrammaticScroll('preview', previewHost.value.scrollTop)
+    }
   }
 }
 const previewHtml = ref('')
 
-function releaseScrollSync() {
-  if (scrollSyncFrame) window.cancelAnimationFrame(scrollSyncFrame)
-  scrollSyncFrame = 0
-  scrollSyncing = false
+// Programmatic scrolling must not be mistaken for a new user scroll.
+// Keep a pane-specific marker until its matching scroll event is received;
+// a timeout is only a fallback for browsers that coalesce/no-op the event.
+function clearProgrammaticScroll(pane?: ScrollPane) {
+  const panes: ScrollPane[] = pane ? [pane] : ['source', 'preview']
+  for (const key of panes) {
+    const pending = pendingProgrammaticScroll[key]
+    if (pending) clearTimeout(pending.timer)
+    delete pendingProgrammaticScroll[key]
+  }
 }
 
-function withScrollSync(action: () => void) {
-  if (scrollSyncing) return
-  scrollSyncing = true
-  action()
-  if (scrollSyncFrame) window.cancelAnimationFrame(scrollSyncFrame)
-  scrollSyncFrame = window.requestAnimationFrame(releaseScrollSync)
+function markProgrammaticScroll(pane: ScrollPane, expectedTop: number) {
+  clearProgrammaticScroll(pane)
+  const marker: PendingProgrammaticScroll = {
+    expectedTop,
+    timer: setTimeout(() => {
+      if (pendingProgrammaticScroll[pane] === marker) delete pendingProgrammaticScroll[pane]
+    }, 250)
+  }
+  pendingProgrammaticScroll[pane] = marker
+}
+
+function consumeProgrammaticScroll(pane: ScrollPane, element: HTMLElement) {
+  const pending = pendingProgrammaticScroll[pane]
+  if (!pending) return false
+  const matchesExpectedPosition = Math.abs(element.scrollTop - pending.expectedTop) <= 1
+  clearProgrammaticScroll(pane)
+  return matchesExpectedPosition
 }
 
 function previewBlocks() {
@@ -138,7 +160,8 @@ function previewBlocks() {
 }
 
 function syncPreviewFromSource() {
-  if (!editorView || !previewHost.value || scrollSyncing) return
+  if (!editorView || !previewHost.value) return
+  if (consumeProgrammaticScroll('source', editorView.scrollDOM)) return
   const block = editorView.lineBlockAtHeight(editorView.scrollDOM.scrollTop)
   const line = editorView.state.doc.lineAt(block.from).number
   const blocks = previewBlocks()
@@ -148,14 +171,14 @@ function syncPreviewFromSource() {
     target = item.element
   }
   if (!target) return
-  withScrollSync(() => {
-    const top = target!.getBoundingClientRect().top - previewHost.value!.getBoundingClientRect().top + previewHost.value!.scrollTop
-    previewHost.value!.scrollTop = Math.max(0, top - 12)
-  })
+  const top = target.getBoundingClientRect().top - previewHost.value.getBoundingClientRect().top + previewHost.value.scrollTop
+  previewHost.value.scrollTop = Math.max(0, top - 12)
+  markProgrammaticScroll('preview', previewHost.value.scrollTop)
 }
 
 function syncSourceFromPreview() {
-  if (!editorView || !previewHost.value || scrollSyncing) return
+  if (!editorView || !previewHost.value) return
+  if (consumeProgrammaticScroll('preview', previewHost.value)) return
   const viewportTop = previewHost.value.getBoundingClientRect().top + 20
   const blocks = previewBlocks()
   let target = blocks[0]
@@ -166,11 +189,10 @@ function syncSourceFromPreview() {
   if (!target) return
   const lineNumber = Math.min(Math.max(1, target.line), editorView.state.doc.lines)
   const position = editorView.state.doc.line(lineNumber).from
-  withScrollSync(() => {
-    editorView!.dispatch({
-      effects: EditorView.scrollIntoView(position, { y: 'start', yMargin: 12 })
-    })
+  editorView.dispatch({
+    effects: EditorView.scrollIntoView(position, { y: 'start', yMargin: 12 })
   })
+  markProgrammaticScroll('source', editorView.scrollDOM.scrollTop)
 }
 
 function attachScrollSync() {
@@ -181,7 +203,7 @@ function attachScrollSync() {
 function detachScrollSync() {
   editorView?.scrollDOM.removeEventListener('scroll', syncPreviewFromSource)
   previewHost.value?.removeEventListener('scroll', syncSourceFromPreview)
-  releaseScrollSync()
+  clearProgrammaticScroll()
 }
 
 function destroyEditor() {
