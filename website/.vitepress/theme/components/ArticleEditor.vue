@@ -45,8 +45,8 @@ const editorHost = ref<HTMLElement | null>(null)
 const previewHost = ref<HTMLElement | null>(null)
 let editorView: EditorView | null = null
 type ScrollPane = 'source' | 'preview'
-let pendingProgrammaticScroll: { pane: ScrollPane; expectedTop: number } | null = null
-let programmaticScrollTimer: ReturnType<typeof setTimeout> | undefined
+type PendingProgrammaticScroll = { expectedTop: number; timer: ReturnType<typeof setTimeout> }
+const pendingProgrammaticScroll: Partial<Record<ScrollPane, PendingProgrammaticScroll>> = {}
 const hydrated = ref(false)
 
 const isDirty = computed(() => content.value !== originalContent.value)
@@ -124,25 +124,31 @@ const previewHtml = ref('')
 // Programmatic scrolling must not be mistaken for a new user scroll.
 // Keep a pane-specific marker until its matching scroll event is received;
 // a timeout is only a fallback for browsers that coalesce/no-op the event.
-function clearProgrammaticScroll() {
-  if (programmaticScrollTimer) clearTimeout(programmaticScrollTimer)
-  programmaticScrollTimer = undefined
-  pendingProgrammaticScroll = null
+function clearProgrammaticScroll(pane?: ScrollPane) {
+  const panes: ScrollPane[] = pane ? [pane] : ['source', 'preview']
+  for (const key of panes) {
+    const pending = pendingProgrammaticScroll[key]
+    if (pending) clearTimeout(pending.timer)
+    delete pendingProgrammaticScroll[key]
+  }
 }
 
 function markProgrammaticScroll(pane: ScrollPane, expectedTop: number) {
-  if (programmaticScrollTimer) clearTimeout(programmaticScrollTimer)
-  pendingProgrammaticScroll = { pane, expectedTop }
-  programmaticScrollTimer = setTimeout(() => {
-    pendingProgrammaticScroll = null
-    programmaticScrollTimer = undefined
-  }, 250)
+  clearProgrammaticScroll(pane)
+  const marker: PendingProgrammaticScroll = {
+    expectedTop,
+    timer: setTimeout(() => {
+      if (pendingProgrammaticScroll[pane] === marker) delete pendingProgrammaticScroll[pane]
+    }, 250)
+  }
+  pendingProgrammaticScroll[pane] = marker
 }
 
 function consumeProgrammaticScroll(pane: ScrollPane, element: HTMLElement) {
-  if (!pendingProgrammaticScroll || pendingProgrammaticScroll.pane !== pane) return false
-  const matchesExpectedPosition = Math.abs(element.scrollTop - pendingProgrammaticScroll.expectedTop) <= 1
-  clearProgrammaticScroll()
+  const pending = pendingProgrammaticScroll[pane]
+  if (!pending) return false
+  const matchesExpectedPosition = Math.abs(element.scrollTop - pending.expectedTop) <= 1
+  clearProgrammaticScroll(pane)
   return matchesExpectedPosition
 }
 
