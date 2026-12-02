@@ -32,7 +32,7 @@ const Layout = defineComponent({
     watch(() => route.path, schedule, { flush: 'post' })
     onBeforeUnmount(() => observer?.disconnect())
     return () => h(DefaultTheme.Layout, null, {
-      'doc-before': () => h(ArticleEditor)
+      'nav-bar-content-after': () => h(ArticleEditor)
     })
   }
 })
