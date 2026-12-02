@@ -33,7 +33,8 @@ async function setup(page, initialContent = original) {
   await page.getByRole('button',{name:'网页内编辑'}).click()
   await expect(page.getByRole('dialog',{name:'Markdown 文章编辑器'})).toBeVisible({timeout:15000})
   await expect(page.locator(' .kb-editor-status')).toContainText('已加载最新版本',{timeout:15000})
-  await expect(page.locator('.cm-content')).toContainText(initialContent.startsWith('# Scroll sync test') ? 'Scroll sync test' : '原文章',{timeout:15000})
+  const expectedHeading = initialContent.split(/\r?\n/,1)[0].replace(/^#+\s*/, '')
+  await expect(page.locator('.cm-content')).toContainText(expectedHeading,{timeout:15000})
   return state
 }
 async function authorize(page) {
