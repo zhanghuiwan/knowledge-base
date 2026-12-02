@@ -121,23 +121,33 @@ test('article Mermaid charts render on direct load and client-side navigation', 
 
 test('source and preview panes synchronize scrolling in both directions', async ({page}) => {
   const fence = String.fromCharCode(96).repeat(3)
-  const longMarkdown = '# Scroll sync test\n\n' + Array.from({length: 70}, (_, i) =>
-    '## Section ' + (i + 1) + '\n\n' +
-    ('This is a paragraph used to verify source-to-preview position mapping. It contains enough text to create a readable block.\n\n').repeat(2) +
-    fence + 'text\nLine one\nLine two\nLine three\n' + fence + '\n'
-  ).join('\n')
+  const longMarkdown = [
+    '# Scroll sync test',
+    '',
+    ...Array.from({length: 70}, (_, i) => [
+      '## Section ' + (i + 1),
+      '',
+      'This is a paragraph used to verify source-to-preview position mapping. It contains enough text to create a readable block.',
+      '',
+      'This is another paragraph to make the preview longer and create independent scroll positions.',
+      fence + 'text',
+      'Line one',
+      'Line two',
+      'Line three',
+      fence,
+      ''
+    ]).flat()
+  ].join(String.fromCharCode(10))
   await setup(page, longMarkdown)
   const sourceScroller = page.locator('.cm-scroller')
   const preview = page.locator('.kb-editor-preview')
   await expect(sourceScroller).toBeVisible()
   await expect(preview).toBeVisible()
-
   await sourceScroller.evaluate(element => {
     element.scrollTop = element.scrollHeight * 0.48
     element.dispatchEvent(new Event('scroll'))
   })
   await expect.poll(() => preview.evaluate(element => element.scrollTop)).toBeGreaterThan(200)
-
   await preview.evaluate(element => {
     element.scrollTop = element.scrollHeight * 0.78
     element.dispatchEvent(new Event('scroll'))
