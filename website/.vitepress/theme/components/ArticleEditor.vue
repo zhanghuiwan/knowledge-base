@@ -92,6 +92,7 @@ function stripFrontmatter(value: string) {
 async function renderPreview() {
   if (!isOpen.value) return
   const generation = ++previewGeneration
+  const previousScrollTop = previewHost.value?.scrollTop ?? 0
   try {
     previewHtml.value = DOMPurify.sanitize(markdownRenderer.render(stripFrontmatter(content.value)), {
       FORBID_TAGS: ['iframe', 'object', 'embed', 'form', 'style', 'foreignObject'],
@@ -108,7 +109,10 @@ async function renderPreview() {
     link.setAttribute('target', '_blank')
     link.setAttribute('rel', 'noopener noreferrer')
   })
-  if (previewHost.value) await renderMermaid(previewHost.value)
+  if (previewHost.value) {
+    await renderMermaid(previewHost.value)
+    previewHost.value.scrollTop = Math.min(previousScrollTop, previewHost.value.scrollHeight - previewHost.value.clientHeight)
+  }
 }
 const previewHtml = ref('')
 
