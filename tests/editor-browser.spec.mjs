@@ -32,7 +32,7 @@ async function setup(page, initialContent = original) {
   await expect(page.locator('.VPDoc .kb-article-editor-entry')).toHaveCount(0)
   await page.getByRole('button',{name:'网页内编辑'}).click()
   await expect(page.getByRole('dialog',{name:'Markdown 文章编辑器'})).toBeVisible({timeout:15000})
-  await expect(page.locator('.kb-editor-status-copy')).toContainText('已加载最新版本',{timeout:15000})
+  await expect(page.locator(' .kb-editor-status')).toContainText('已加载最新版本',{timeout:15000})
   await expect(page.locator('.cm-content')).toContainText('原文章',{timeout:15000})
   return state
 }
@@ -64,7 +64,7 @@ test('actual article route, native editor link, preview, authorization and save'
   await authorize(page)
   expect(state.puts).toHaveLength(0)
   await page.getByRole('button',{name:'保存',exact:true}).click()
-  await expect(page.getByRole('link',{name:'查看本次 Commit'})).toHaveAttribute('href','https://github.com/zhanghuiwan/knowledge-base/commit/'+commit)
+  await expect(page.getByRole('link',{name:'查看 Commit'})).toHaveAttribute('href','https://github.com/zhanghuiwan/knowledge-base/commit/'+commit)
   expect(state.puts).toHaveLength(1)
   expect(state.puts[0].auth).toBe('Bearer '+token)
   expect(state.puts[0].body.sha).toBe(sha)
@@ -74,21 +74,21 @@ test('actual article route, native editor link, preview, authorization and save'
   expect(await page.evaluate(t => Object.values(localStorage).concat(Object.values(sessionStorage)).some(v=>v.includes(t)),token)).toBe(false)
   await page.reload()
   await page.getByRole('button',{name:'网页内编辑'}).click()
-  await expect(page.getByText('未授权 · 可直接预览')).toBeVisible()
+  await expect(page.getByText('未授权')).toBeVisible()
 })
 test('conflict and expired token keep unsaved text, reload asks before discard', async ({page}) => {
   const state = await setup(page)
   await authorize(page)
   await edit(page,'# 不可丢失的修改\n')
   state.status=409
-  await page.getByRole('button',{name:'保存到 GitHub'}).click()
+  await page.getByRole('button',{name:'保存',exact:true}).click()
   await expect(page.getByText(/文件版本冲突/)).toBeVisible()
   await expect(page.locator('.cm-content')).toContainText('不可丢失的修改')
   await expect(page.getByText('未保存',{exact:true})).toBeVisible()
   state.status=401
-  await page.getByRole('button',{name:'保存到 GitHub'}).click()
+  await page.getByRole('button',{name:'保存',exact:true}).click()
   await expect(page.getByText(/令牌无效或已过期/)).toBeVisible()
-  await expect(page.getByText('未授权 · 可直接预览')).toBeVisible()
+  await expect(page.getByText('未授权')).toBeVisible()
   page.once('dialog',d=>d.dismiss())
   await page.getByRole('button',{name:'重载'}).click()
   await expect(page.locator('.cm-content')).toContainText('不可丢失的修改')
