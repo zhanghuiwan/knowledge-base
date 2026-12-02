@@ -244,11 +244,16 @@
     gap: 8px;
     min-height: 48px;
     padding: 6px 7px;
+    overflow: visible;
+  }
+  .kb-editor-heading { flex: 0 0 auto; }
+  .kb-editor-header-actions {
+    max-width: calc(100vw - 82px);
     overflow-x: auto;
+    overflow-y: hidden;
     scrollbar-width: none;
   }
-  .kb-editor-header::-webkit-scrollbar { display: none; }
-  .kb-editor-heading { flex: 0 0 auto; }
+  .kb-editor-header-actions::-webkit-scrollbar { display: none; }
   .kb-editor-heading-title strong { font-size: 12px; }
   .kb-editor-heading-path,
   .kb-editor-status,
