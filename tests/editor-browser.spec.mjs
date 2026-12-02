@@ -163,3 +163,55 @@ test('source and preview panes synchronize scrolling in both directions', async 
   })
   await expect.poll(() => sourceScroller.evaluate(element => element.scrollTop)).toBeGreaterThan(200)
 })
+
+test('mouse-wheel scrolling stays at the selected article position after the wheel stops', async ({page}) => {
+  const fence = String.fromCharCode(96).repeat(3)
+  const longMarkdown = [
+    '# Wheel stability test',
+    '',
+    ...Array.from({length: 70}, (_, i) => [
+      '## Section ' + (i + 1),
+      '',
+      'This paragraph provides enough rendered height to exercise scrolling and source-preview alignment.',
+      '',
+      'A second paragraph makes the document long enough to reproduce delayed scroll feedback.',
+      fence + 'text',
+      'Line one',
+      'Line two',
+      'Line three',
+      fence,
+      ''
+    ]).flat()
+  ].join(String.fromCharCode(10))
+  await setup(page, longMarkdown)
+  const source = page.locator('.cm-scroller')
+  const preview = page.locator('.kb-editor-preview')
+
+  async function wheelDown(locator) {
+    const bounds = await locator.boundingBox()
+    expect(bounds).not.toBeNull()
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+    await page.mouse.wheel(0, 1100)
+  }
+
+  async function assertScrollSettlesAwayFromTop(first, second) {
+    await expect.poll(() => first.evaluate(element => element.scrollTop)).toBeGreaterThan(200)
+    await expect.poll(() => second.evaluate(element => element.scrollTop)).toBeGreaterThan(200)
+    await page.waitForTimeout(900)
+    const firstBefore = await first.evaluate(element => element.scrollTop)
+    const secondBefore = await second.evaluate(element => element.scrollTop)
+    await page.waitForTimeout(350)
+    const firstAfter = await first.evaluate(element => element.scrollTop)
+    const secondAfter = await second.evaluate(element => element.scrollTop)
+    expect(firstAfter).toBeGreaterThan(200)
+    expect(secondAfter).toBeGreaterThan(200)
+    expect(Math.abs(firstAfter - firstBefore)).toBeLessThan(8)
+    expect(Math.abs(secondAfter - secondBefore)).toBeLessThan(8)
+  }
+
+  await wheelDown(source)
+  await assertScrollSettlesAwayFromTop(source, preview)
+
+  await wheelDown(preview)
+  await assertScrollSettlesAwayFromTop(preview, source)
+})
