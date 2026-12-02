@@ -57,7 +57,6 @@ DEIMv2 的论文标题是 **Real-Time Object Detection Meets DINOv3**，作者�
 | DINOv3 | 自监督视觉预训练模型，提供通用视觉特征 | 为 S/M/L/X 提供预训练或蒸馏 Backbone |
 | HGNetv2 | 面向实时检测的高效 CNN Backbone | 为 Nano/Pico/Femto/Atto 提供轻量特征 |
 
-**特别注意：DEIMv2 中的 DINOv3 与目标检测论文 DINO 不是同一个模型。** 这里使用的是自监督视觉表征模型 DINOv3，而不是 *DETR with Improved DeNoising Anchor Boxes*。
 
 ### 1.3 DEIM 与 DEIMv2 的区别
 
@@ -74,7 +73,6 @@ DEIMv2 在此基础上进一步改进模型结构与训练数据：
 - 使用 SwiGLU、RMSNorm 和共享 Query Position Embedding 简化 Decoder。
 - 在对象级别增加 Copy-Blend。
 
-因此，DEIMv2 既不是一个单独的 Backbone，也不是单纯的训练技巧，而是一套完整的检测模型家族。
 
 ## 二、整体网络架构与八种模型规格
 
