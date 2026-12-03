@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="920" viewBox="0 0 1600 920" role="img" aria-labelledby="title desc">
+<title id="title">DETR forward and backward propagation</title>
+<desc id="desc">Forward activations flow from image through backbone, projection, encoder, decoder and prediction heads to the loss. Backward gradients flow from losses through prediction heads, decoder, encoder, projection and trainable backbone parameters. Hungarian matching selects pairs but is not part of the gradient path.</desc>
+<defs>
+ <marker id="f" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#4f83b7"/></marker>
+ <marker id="b" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#26845f"/></marker>
+ <style>
+ text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
+ .h{font-size:32px;font-weight:700}.t{font-size:21px;font-weight:700}.s{font-size:17px;fill:#475569}.n{font-size:15px;fill:#64748b}
+ .box{stroke-width:2.5;rx:16}.forward{stroke:#4f83b7;stroke-width:4;fill:none;marker-end:url(#f)}.backward{stroke:#26845f;stroke-width:4;fill:none;marker-end:url(#b)}
+ </style>
+</defs>
+<rect width="1600" height="920" fill="#fbfcfe"/>
+<text x="800" y="58" text-anchor="middle" class="h">DETR 的前向传播与反向传播</text>
+<text x="800" y="94" text-anchor="middle" class="n">前向：特征与预测向右流动 · 反向：梯度从 Loss 向左回传</text>
+<g>
+<rect x="45" y="220" width="190" height="125" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="140" y="265" text-anchor="middle" class="t">Image</text><text x="140" y="300" text-anchor="middle" class="s">[B, 3, H, W]</text>
+<rect x="285" y="220" width="220" height="125" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="395" y="265" text-anchor="middle" class="t">ResNet-50</text><text x="395" y="300" text-anchor="middle" class="s">Backbone</text>
+<rect x="555" y="220" width="190" height="125" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="650" y="265" text-anchor="middle" class="t">Projection</text><text x="650" y="300" text-anchor="middle" class="s">2048 → 256</text>
+<rect x="795" y="220" width="190" height="125" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="890" y="265" text-anchor="middle" class="t">Encoder</text><text x="890" y="300" text-anchor="middle" class="s">1000 Tokens</text>
+<rect x="1035" y="220" width="190" height="125" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="1130" y="265" text-anchor="middle" class="t">Decoder</text><text x="1130" y="300" text-anchor="middle" class="s">100 Queries</text>
+<rect x="1275" y="220" width="270" height="125" class="box" fill="#fff4e5" stroke="#c38b3e"/>
+<text x="1410" y="265" text-anchor="middle" class="t">Prediction Heads</text><text x="1410" y="300" text-anchor="middle" class="s">Class + Bounding Box</text>
+<path d="M235 282 H280" class="forward"/><path d="M505 282 H550" class="forward"/><path d="M745 282 H790" class="forward"/><path d="M985 282 H1030" class="forward"/><path d="M1225 282 H1270" class="forward"/>
+</g>
+<rect x="1150" y="455" width="350" height="120" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="1325" y="500" text-anchor="middle" class="t">Hungarian Matching</text><text x="1325" y="535" text-anchor="middle" class="s">Select Query ↔ GT pairs</text><text x="1325" y="560" text-anchor="middle" class="n">no_grad · discrete assignment</text>
+<rect x="630" y="455" width="420" height="120" class="box" fill="#fff4e5" stroke="#c38b3e"/>
+<text x="840" y="500" text-anchor="middle" class="t">Loss Calculation</text><text x="840" y="535" text-anchor="middle" class="s">CE + L1 + GIoU + Auxiliary Loss</text><text x="840" y="560" text-anchor="middle" class="n">可微分的监督损失</text>
+<path d="M1410 345 V420 H1325 V450" class="forward"/>
+<path d="M1325 575 H1055" class="forward"/>
+<text x="1190" y="610" text-anchor="middle" class="n">Matching indices determine the supervised pairs</text>
+<path d="M1410 345 V395 H1510 V520 H1505" stroke="#9274b8" stroke-width="3" fill="none" stroke-dasharray="9 8"/>
+<text x="1460" y="430" text-anchor="middle" class="n">GT labels / boxes</text>
+<path d="M840 575 V660" class="backward"/>
+<rect x="630" y="665" width="420" height="95" class="box" fill="#e9f5f0" stroke="#26845f"/>
+<text x="840" y="706" text-anchor="middle" class="t">Backward：计算梯度</text><text x="840" y="738" text-anchor="middle" class="s">∂L / ∂θ</text>
+<path d="M630 712 H1130 V390" class="backward"/>
+<path d="M630 712 H890 V390" class="backward"/>
+<path d="M630 712 H650 V390" class="backward"/>
+<path d="M630 712 H395 V390" class="backward"/>
+<text x="1130" y="400" text-anchor="middle" class="n">Decoder</text>
+<text x="890" y="400" text-anchor="middle" class="n">Encoder</text>
+<text x="650" y="400" text-anchor="middle" class="n">Projection</text>
+<text x="395" y="400" text-anchor="middle" class="n">Trainable Backbone</text>
+<rect x="70" y="665" width="430" height="95" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="285" y="706" text-anchor="middle" class="t">AdamW Optimizer</text><text x="285" y="738" text-anchor="middle" class="s">更新参数 θ</text>
+<path d="M630 712 H505" class="backward"/>
+<path d="M285 665 V610 H395 V350" stroke="#26845f" stroke-width="3" fill="none" stroke-dasharray="8 7"/>
+<text x="285" y="595" text-anchor="middle" class="n">参数更新后进入下一轮前向</text>
+<rect x="70" y="805" width="1460" height="70" rx="14" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="800" y="834" text-anchor="middle" class="s">Hungarian Matching 不接收梯度；Loss 对选中的 logits / boxes 求导，梯度经共享网络参数回传。</text>
+<text x="800" y="858" text-anchor="middle" class="n">未匹配 Query 仍通过 no-object 分类 Loss 产生梯度，但没有 Bounding Box 回归 Loss。</text>
+</svg>

@@ -1197,7 +1197,989 @@ $$
 
 ---
 
-## 13. DETR 完整 Tensor Shape 汇总
+## 13. DETR 的损失函数：模型究竟怎样判断预测得好不好？
+
+前面已经介绍了 Hungarian Matching 的作用。本节进一步把它和真正参与梯度优化的 Loss 分开，逐项说明 DETR 如何计算分类损失、边界框损失，以及这些损失怎样组合。
+
+为了让过程具体，继续使用一个例子：
+
+- 一张图片中有 3 个真实目标（GT）。
+- DETR 有 100 个 Object Queries。
+- 每个 Query 输出一个类别分布和一个 Bounding Box。
+- COCO 配置下，每个 Query 的分类 logits 有 92 维：91 个类别 ID 空间，加 1 个 no-object。
+
+### 13.1 先区分 Matching Cost 和 Training Loss
+
+这是 DETR 损失计算中最容易混淆的地方。
+
+**Matching Cost 的目的：决定哪个预测框与哪个 GT 配对。**
+
+**Training Loss 的目的：在配对确定之后，计算预测错误，并产生可用于反向传播的梯度。**
+
+两者使用的数学量并不完全相同：
+
+| 项目 | Hungarian Matching Cost | 真正的 Training Loss |
+|---|---|---|
+| 分类部分 | $-p_i(c_j)$ | 加权 Cross Entropy |
+| 框回归部分 | L1 距离 | L1 Loss |
+| 框重叠部分 | $-GIoU$ | $1-GIoU$ |
+| 是否用于梯度反向传播 | 否 | 是 |
+| 作用 | 选择一对一匹配关系 | 更新模型参数 |
+
+对于预测 Query $i$ 和真实目标 $j$，匹配代价为：
+
+$$
+C_{ij}=
+\lambda_{cls}(-p_i(c_j))
++\lambda_{bbox}\|\hat b_i-b_j\|_1
+-\lambda_{giou}GIoU(\hat b_i,b_j)
+$$
+
+原始 DETR 默认：
+
+$$
+\lambda_{cls}=1,\quad
+\lambda_{bbox}=5,\quad
+\lambda_{giou}=2
+$$
+
+匹配代价权重与真正的 Loss 权重在代码中是两组独立配置：前者由 set_cost_class、set_cost_bbox、set_cost_giou 控制，后者由 bbox_loss_coef、giou_loss_coef 等控制。原始 DETR 默认值恰好相同，但概念和用途不同。
+
+这里的 $p_i(c_j)$ 是预测 Query $i$ 属于 GT 类别 $c_j$ 的 Softmax 概率。
+
+注意：匹配时使用的是负概率，而不是 Cross Entropy。负概率越小，表示该预测对目标类别的置信度越高，越适合匹配。
+
+### 13.2 Hungarian Matching 如何得到匹配结果？
+
+对于 100 个预测和 3 个 GT，先计算一个代价矩阵：
+
+$$
+C\in\mathbb{R}^{100\times3}
+$$
+
+矩阵中每个元素 $C_{ij}$ 表示第 $i$ 个预测 Query 与第 $j$ 个 GT 的匹配代价。
+
+匈牙利算法寻找总成本最小的一对一分配：
+
+$$
+\sigma^*=
+\arg\min_{\sigma}
+\sum_{j=1}^{N}C_{\sigma(j),j}
+$$
+
+其中 $\sigma$ 是将 GT 分配给不同预测 Query 的映射。
+
+假设最后得到：
+
+| GT | 匹配到的 Query | 匹配结果 |
+|---|---|---|
+| GT 1 | Query 17 | 一对一匹配 |
+| GT 2 | Query 42 | 一对一匹配 |
+| GT 3 | Query 81 | 一对一匹配 |
+
+这只是一个便于理解的示例，真实匹配由整张代价矩阵共同决定，不是固定 Query 编号。
+
+匹配完成后：
+
+- Query 17、42、81 分别与一个 GT 对应。
+- 其他 97 个 Query 没有匹配对象。
+- 没有匹配对象的 Query 会被设置为 no-object 分类目标。
+
+**匹配是在每张图片内部独立完成的，不会把 Batch 中不同图片的目标互相匹配。**
+
+另外，官方 HungarianMatcher 的前向计算使用了 no-grad。匹配索引是离散结果，不通过匈牙利算法本身反向传播梯度。
+
+![DETR 分类与框回归损失的监督范围](./assets/detr-loss-decomposition.svg)
+
+### 13.3 分类损失：Cross Entropy
+
+每个 Query 都有一个分类输出。
+
+以 COCO 为例：
+
+$$
+z_i\in\mathbb{R}^{92}
+$$
+
+经过 Softmax：
+
+$$
+p_i(k)=\frac{e^{z_{i,k}}}
+{\sum_{r=0}^{91}e^{z_{i,r}}}
+$$
+
+对于匹配成功的 Query，分类标签设置为对应 GT 类别；对于未匹配的 Query，分类标签设置为最后一个 no-object 类别。
+
+因此，100 个 Query 都有一个分类监督标签。
+
+假设：
+
+- Query 17 匹配 GT 1，GT 类别为 3。
+- Query 42 匹配 GT 2，GT 类别为 5。
+- Query 81 匹配 GT 3，GT 类别为 2。
+- 其余 Query 全部为 no-object。
+
+那么分类监督大致为：
+
+| Query | 训练目标 |
+|---|---|
+| Query 17 | 类别 3 |
+| Query 42 | 类别 5 |
+| Query 81 | 类别 2 |
+| Query 0～99 中其余 97 个 | no-object |
+
+分类损失使用加权 Cross Entropy：
+
+$$
+L_{cls}=
+-\frac{
+\sum_{i=1}^{Q}w_{y_i}\log p_i(y_i)
+}{
+\sum_{i=1}^{Q}w_{y_i}
+}
+$$
+
+其中：
+
+- $y_i$ 是第 $i$ 个 Query 的监督类别。
+- 前景类别权重为 1。
+- no-object 类别权重为 $\text{eos\_coef}=0.1$。
+
+为什么 no-object 权重只有 0.1？
+
+因为一张图片通常只有少数真实目标，但 DETR 有固定数量的 Query。若所有未匹配 Query 都按照和前景类别相同的权重计算，数量占多数的 no-object 项可能对分类训练产生过大的影响。
+
+因此，DETR 并没有忽略未匹配 Query，而是降低 no-object 类别的损失权重。
+
+**需要注意：0.1 是类别权重，不是把 97 个未匹配 Query 从 Loss 中删除。**
+
+### 13.4 Bounding Box L1 Loss
+
+分类损失监督所有 100 个 Query，但 Bounding Box Loss 只对匹配成功的 Query 计算。
+
+原始 DETR 的预测框和 GT 框都使用归一化的：
+
+$$
+b=(c_x,c_y,w,h)
+$$
+
+例如：
+
+$$
+\hat b=(0.50,0.40,0.20,0.30)
+$$
+
+$$
+b=(0.48,0.42,0.18,0.34)
+$$
+
+逐项计算绝对误差：
+
+$$
+|\hat b-b|=(0.02,0.02,0.02,0.04)
+$$
+
+单个目标的 L1 误差为：
+
+$$
+L_1=0.02+0.02+0.02+0.04=0.10
+$$
+
+对于所有匹配成功的预测，官方实现将四个坐标维度的误差相加，再除以 GT 数量归一化：
+
+$$
+L_{bbox}=
+\frac{1}{N_b}
+\sum_{(i,j)\in\mathcal M}
+\|\hat b_i-b_j\|_1
+$$
+
+其中：
+
+- $\mathcal M$ 是 Hungarian Matching 得到的匹配集合。
+- $N_b$ 是用于归一化的目标数量。
+
+这里除以的是目标数量，而不是目标数量乘以 4。因为源码先对四个坐标的误差求和，再除以目标数。
+
+### 13.5 GIoU Loss
+
+仅仅计算四个坐标的 L1 距离，并不能充分描述两个框的重叠程度。
+
+因此，DETR 还使用 GIoU（Generalized Intersection over Union）。
+
+先将预测框和 GT 框从：
+
+$$
+(c_x,c_y,w,h)
+$$
+
+转换为：
+
+$$
+(x_1,y_1,x_2,y_2)
+$$
+
+然后计算：
+
+$$
+IoU(A,B)=\frac{|A\cap B|}{|A\cup B|}
+$$
+
+GIoU 在 IoU 的基础上增加了最小外接矩形的惩罚项：
+
+$$
+GIoU(A,B)=IoU(A,B)
+-\frac{|C\setminus(A\cup B)|}{|C|}
+$$
+
+其中 $C$ 是能够同时包含预测框和真实框的最小外接矩形。
+
+GIoU Loss：
+
+$$
+L_{giou}=
+\frac{1}{N_b}
+\sum_{(i,j)\in\mathcal M}
+(1-GIoU(\hat B_i,B_j))
+$$
+
+GIoU 越接近 1，Loss 越接近 0。
+
+为什么 L1 和 GIoU 都要使用？
+
+- L1 直接约束中心点、宽度和高度的坐标误差。
+- GIoU 从几何重叠角度约束两个框的整体位置关系。
+
+两者提供互补的优化信号。
+
+### 13.6 最终损失函数如何组合？
+
+原始 DETR 检测任务的主损失为：
+
+$$
+\boxed{
+L=L_{cls}+5L_{bbox}+2L_{giou}
+}
+$$
+
+各项权重来自官方默认配置：
+
+| Loss | 默认权重 | 作用 |
+|---|---:|---|
+| Cross Entropy | 1 | 分类 |
+| L1 Box Loss | 5 | 坐标回归 |
+| GIoU Loss | 2 | 框的几何重叠关系 |
+
+用上面的单目标示例，假设：
+
+- 正确类别概率为 0.8，则该目标的 CE 为 $-\log(0.8)\approx0.223$。
+- 四个坐标的 L1 误差之和为 0.10。
+- GIoU 为 0.72，则 GIoU Loss 为 0.28。
+
+这一个匹配目标对应的加权贡献可以直观写成：
+
+$$
+0.223+5\times0.10+2\times0.28
+=1.283
+$$
+
+**1.283 只是该匹配目标的示意贡献，不是整张图片的最终 Loss。** 实际分类 Loss 还包括全部未匹配 Query 的 no-object 项，框损失还需要汇总所有匹配目标并按目标数归一化。
+
+另外，官方代码还记录两个容易被误认为训练损失的指标：
+
+- **class_error**：匹配目标上的分类错误率，用于日志观察。
+- **cardinality_error**：预测的非 no-object 数量与 GT 数量之间的绝对误差。
+
+cardinality_error 不参与梯度更新；它是监控模型预测数量是否接近真实数量的指标。
+
+### 13.7 为什么六层 Decoder 还会有辅助 Loss？
+
+前面介绍过，DETR 有 6 层 Decoder。官方实现不仅使用最后一层的输出，还会将前五层的输出用于辅助训练。
+
+每层 Decoder 的输出都可以接入相同的分类头和框回归头：
+
+$$
+H_1,H_2,\ldots,H_6
+$$
+
+对应：
+
+$$
+pred\_logits^{(l)},\quad pred\_boxes^{(l)}
+$$
+
+最后一层计算主要损失：
+
+$$
+L^{(6)}
+$$
+
+前五层分别计算辅助损失：
+
+$$
+L^{(1)},L^{(2)},\ldots,L^{(5)}
+$$
+
+总损失为：
+
+$$
+L_{total}=\sum_{l=1}^{6}
+\left(
+L_{cls}^{(l)}
++5L_{bbox}^{(l)}
++2L_{giou}^{(l)}
+\right)
+$$
+
+这里每一层的辅助输出也会独立执行 Hungarian Matching，而不是直接复用最后一层的匹配索引。
+
+这样做的目的是让 Decoder 的中间层也能够学习产生有意义的目标预测，改善训练过程。
+
+推理时仍然使用最后一层 Decoder 的输出，不需要把六层的预测结果全部当作最终检测结果。
+
+![六层 Decoder 的辅助损失](./assets/detr-auxiliary-loss.svg)
+
+---
+
+## 14. DETR 的前向传播与反向传播：梯度究竟怎样流动？
+
+现在将前面讲过的网络结构和 Loss 连接起来。
+
+这里需要区分两个方向：
+
+- 前向传播：从输入图片开始，一直到预测结果和 Loss。
+- 反向传播：从 Loss 开始，沿着可微分的网络计算图反向计算梯度。
+
+### 14.1 前向传播完整流程
+
+假设输入一张图片，真实标注中有 3 个目标。
+
+**第一步：输入图片和 GT**
+
+图片：
+
+$$
+X\in\mathbb R^{3\times800\times1280}
+$$
+
+GT：
+
+$$
+Y=\{(c_1,b_1),(c_2,b_2),(c_3,b_3)\}
+$$
+
+这里 GT 是训练标签，不会作为图像特征输入 Backbone。
+
+**第二步：Backbone 提取特征**
+
+$$
+X\rightarrow ResNet50
+$$
+
+得到：
+
+$$
+F\in\mathbb R^{2048\times25\times40}
+$$
+
+**第三步：Projection 和 Transformer Encoder**
+
+$$
+F\rightarrow Projection\rightarrow Flatten
+$$
+
+得到 1000 个 256 维 Token：
+
+$$
+X_{tokens}\in\mathbb R^{1000\times256}
+$$
+
+再经过 Encoder，形成：
+
+$$
+Memory\in\mathbb R^{1000\times256}
+$$
+
+**第四步：Transformer Decoder**
+
+100 个 Object Queries 读取 Encoder Memory：
+
+$$
+Memory+Queries\rightarrow Decoder
+$$
+
+得到：
+
+$$
+H\in\mathbb R^{100\times256}
+$$
+
+**第五步：Prediction Heads**
+
+分类头：
+
+$$
+pred\_logits\in\mathbb R^{100\times92}
+$$
+
+框回归头：
+
+$$
+pred\_boxes\in\mathbb R^{100\times4}
+$$
+
+**第六步：Hungarian Matching 和 Loss**
+
+将预测结果与 GT 进行匹配，得到：
+
+$$
+L=L_{cls}+5L_{bbox}+2L_{giou}
+$$
+
+如果开启辅助损失，还要把前五层 Decoder 的辅助损失加到总 Loss 中。
+
+### 14.2 反向传播从哪里开始？
+
+现在已经得到一个标量 Loss：
+
+$$
+L_{total}
+$$
+
+反向传播要计算每个可训练参数对 Loss 的影响：
+
+$$
+\frac{\partial L_{total}}{\partial\theta}
+$$
+
+其中 $\theta$ 表示模型中的可训练参数。
+
+例如，分类头的参数记作 $W_{cls}$，那么：
+
+$$
+\frac{\partial L}{\partial W_{cls}}
+$$
+
+表示分类头参数发生微小变化时，Loss 会如何变化。
+
+同理，梯度还会继续经过：
+
+- Bounding Box Head。
+- Transformer Decoder。
+- Transformer Encoder。
+- Feature Projection。
+- ResNet-50 Backbone 中参与训练的层。
+
+最终得到这些参数的梯度。
+
+### 14.3 Hungarian Matching 为什么不需要反向传播？
+
+这一点非常关键。
+
+匹配算法做的是：
+
+$$
+预测结果\rightarrow代价矩阵\rightarrow离散匹配索引
+$$
+
+例如：
+
+$$
+Query17\leftrightarrow GT1
+$$
+
+这个匹配结果本身是离散的索引，不是一个需要训练的神经网络模块。
+
+官方代码中的 HungarianMatcher 使用 no-grad，匹配时不建立梯度计算图。
+
+但是，**这不代表匹配后的 Loss 没有梯度**。
+
+匹配结果确定以后，仍然会从被选中的预测框和分类 logits 计算可微分的 Loss：
+
+$$
+L_{bbox}(\hat b_{17},b_1)
+$$
+
+$$
+L_{cls}(pred_{17},c_1)
+$$
+
+梯度可以从这些 Loss 一直回传到产生 Query 17 预测结果的整个网络。
+
+可以把它理解为：
+
+1. Hungarian Matching 负责决定监督对象。
+2. Loss 负责衡量监督对象的预测误差。
+3. Backward 负责根据误差调整神经网络参数。
+
+### 14.4 匹配与未匹配 Query 的梯度有什么区别？
+
+| Query 类型 | 分类 Loss | Box Loss | 是否产生梯度 |
+|---|---|---|---|
+| 匹配 GT 的 Query | 对应真实类别 | L1 + GIoU | 是 |
+| 未匹配 GT 的 Query | no-object | 不计算 | 是，来自分类 Loss |
+
+未匹配 Query 不是完全没有梯度。
+
+它们仍然通过 no-object 分类监督，学习降低前景类别概率。
+
+但由于没有对应 GT，不能直接计算它们的 Bounding Box 回归误差。
+
+### 14.5 完整的反向传播路径
+
+![DETR 前向传播与反向传播路径](./assets/detr-forward-backward.svg)
+
+在 DETR 中可以把反向路径概括为：
+
+$$
+L_{total}
+\rightarrow Prediction\ Heads
+\rightarrow Decoder
+\rightarrow Encoder
+\rightarrow Projection
+\rightarrow Backbone
+$$
+
+注意，这个路径描述的是可微分的模型计算图。Hungarian Matching 只负责确定匹配索引，不在梯度路径中。
+
+### 14.6 优化器如何更新参数？
+
+反向传播只负责计算梯度，不会自动修改参数。
+
+真正更新参数的是 Optimizer。
+
+原始 DETR 使用 AdamW：
+
+$$
+\theta_{t+1}=
+Optimizer(\theta_t,\nabla_\theta L)
+$$
+
+训练代码的核心顺序为：
+
+~~~python
+# 清除上一个 iteration 的梯度
+optimizer.zero_grad()
+
+# 反向传播，计算所有可训练参数的梯度
+losses.backward()
+
+# 梯度裁剪，限制梯度范数
+torch.nn.utils.clip_grad_norm_(
+    model.parameters(),
+    max_norm=0.1
+)
+
+# AdamW 根据梯度更新参数
+optimizer.step()
+~~~
+
+这里的 0.1 是原始 DETR 官方训练脚本中的默认梯度裁剪阈值。
+
+官方实现还为 Backbone 和其他模块设置了不同的学习率：
+
+| 参数组 | 默认学习率 |
+|---|---:|
+| Transformer、Projection、Prediction Heads | $1\times10^{-4}$ |
+| Backbone | $1\times10^{-5}$ |
+
+Backbone 使用较小学习率，是为了避免微调过程中对预训练特征造成过大的破坏。
+
+---
+
+## 15. DETR 的完整训练流程
+
+现在从网络内部回到训练工程本身，看看一个 DETR 模型是如何从数据集开始逐渐训练出来的。
+
+![DETR 完整训练流程](./assets/detr-training-pipeline.svg)
+
+### 15.1 数据准备与标注
+
+训练数据集中的每张图片都需要对应目标标注：
+
+- 图片文件。
+- 每个目标的类别 ID。
+- 每个目标的 Bounding Box。
+
+原始 DETR 使用 COCO 格式。数据加载后，会将 Bounding Box 转换为归一化的 $(c_x,c_y,w,h)$ 格式。
+
+注意：训练时的数据增强不仅改变图片，也必须同步变换 GT 框。
+
+### 15.2 数据增强与 Batch 组织
+
+原始 DETR 的训练增强包括：
+
+1. Random Horizontal Flip。
+2. 多尺度 Random Resize。
+3. Random Crop。
+4. Crop 后再次 Resize。
+5. ToTensor 和 Normalize。
+
+原始官方 COCO 训练配置中，短边 Resize 尺寸从 480～800 的列表中随机选择，长边最大 1333。
+
+由于同一个 Batch 中图片尺寸可能不同，官方实现使用 NestedTensor 进行 Padding，并生成 Padding Mask。
+
+### 15.3 每个 Iteration 的训练过程
+
+一个 Batch 进入训练后，执行以下步骤：
+
+<list connector="solid" marker="number" gap={2}>
+  <list-item>
+    **加载数据**
+
+    获取图片和 GT，完成增强、归一化、Padding。
+  </list-item>
+  <list-item>
+    **前向传播**
+
+    Image → ResNet → Projection → Encoder → Decoder → 分类和框预测。
+  </list-item>
+  <list-item>
+    **Hungarian Matching**
+
+    为每张图片分别计算匹配代价矩阵，确定 Query 与 GT 的一对一对应关系。
+  </list-item>
+  <list-item>
+    **计算 Loss**
+
+    分类 CE、Bounding Box L1、GIoU，以及五层辅助 Decoder Loss。
+  </list-item>
+  <list-item>
+    **反向传播**
+
+    计算网络各可训练参数的梯度。
+  </list-item>
+  <list-item>
+    **梯度裁剪和参数更新**
+
+    Gradient Clipping → AdamW 更新参数。
+  </list-item>
+  <list-item>
+    **进入下一个 Batch**
+
+    不断重复上述步骤，直到完成当前 Epoch。
+  </list-item>
+</list>
+
+### 15.4 一个 Epoch 完成后做什么？
+
+原始 DETR 训练脚本的流程为：
+
+1. 完成训练集所有 Batch 的参数更新。
+2. 执行学习率调度器。
+3. 保存 Checkpoint。
+4. 在验证集上执行评估。
+5. 记录训练 Loss、验证指标等日志。
+6. 进入下一个 Epoch。
+
+官方默认配置中：
+
+| 参数 | 默认值 |
+|---|---:|
+| Epochs | 300 |
+| Batch Size | 2 |
+| Optimizer | AdamW |
+| Backbone LR | $1e-5$ |
+| 其他模块 LR | $1e-4$ |
+| Weight Decay | $1e-4$ |
+| LR Drop | Epoch 200 |
+| Gradient Clip | 0.1 |
+
+这些是原始官方仓库的参考配置，不是所有 DETR 变体和数据集都应该照搬的最佳配置。
+
+### 15.5 训练代码主干
+
+把官方训练过程简化后，可以写成：
+
+~~~python
+for epoch in range(num_epochs):
+
+    model.train()
+    criterion.train()
+
+    for samples, targets in train_loader:
+
+        samples = samples.to(device)
+        targets = move_targets_to_device(targets)
+
+        # 1. 前向传播
+        outputs = model(samples)
+
+        # 2. 匈牙利匹配 + 计算各项 Loss
+        loss_dict = criterion(outputs, targets)
+
+        # 3. 根据权重组合总 Loss
+        losses = sum(
+            loss_dict[k] * criterion.weight_dict[k]
+            for k in loss_dict
+            if k in criterion.weight_dict
+        )
+
+        # 4. 清除旧梯度
+        optimizer.zero_grad()
+
+        # 5. 反向传播
+        losses.backward()
+
+        # 6. 梯度裁剪
+        torch.nn.utils.clip_grad_norm_(
+            model.parameters(), 0.1
+        )
+
+        # 7. 更新模型参数
+        optimizer.step()
+
+    # Epoch 结束：学习率调整、保存模型、验证
+    lr_scheduler.step()
+    save_checkpoint(model, optimizer)
+    evaluate(model, val_loader)
+~~~
+
+这就是 DETR 训练的核心循环。
+
+---
+
+## 16. DETR 的推理流程：训练好的模型如何检测目标？
+
+训练完成后，我们得到了模型参数。
+
+现在输入一张从未见过的图片，模型如何直接输出检测结果？
+
+这里要先明确：**推理阶段没有 GT，也不需要计算 Loss。**
+
+![DETR 推理流程](./assets/detr-inference-pipeline.svg)
+
+### 16.1 输入图片与预处理
+
+推理时，首先执行和训练验证阶段相同类型的图像预处理：
+
+- Resize，保持宽高比。
+- ToTensor。
+- Normalize。
+- 如果 Batch 内图片大小不一致，则进行 Padding 和 Mask。
+
+原始 DETR 的 COCO 验证配置将短边 Resize 到 800，长边限制为 1333。
+
+与训练不同的是，推理不使用 Random Horizontal Flip 和 Random Crop 这类随机增强。
+
+### 16.2 前向传播得到 100 个预测
+
+模型执行：
+
+$$
+Image\rightarrow Backbone
+\rightarrow Transformer
+\rightarrow Prediction\ Heads
+$$
+
+得到：
+
+$$
+pred\_logits\in\mathbb R^{100\times92}
+$$
+
+$$
+pred\_boxes\in\mathbb R^{100\times4}
+$$
+
+此时每个 Query 都对应：
+
+- 一个分类 Logits 向量。
+- 一个归一化 Bounding Box。
+
+### 16.3 Softmax 与类别选择
+
+对 92 个分类 Logits 执行 Softmax：
+
+$$
+p_i=Softmax(pred\_logits_i)
+$$
+
+官方 PostProcess 会排除最后一个 no-object 类别，再从剩余前景类别中选择最大概率：
+
+$$
+score_i=\max_{c\in Classes}p_i(c)
+$$
+
+$$
+label_i=\arg\max_{c\in Classes}p_i(c)
+$$
+
+这里有一个容易忽略的细节：
+
+**官方 PostProcess 虽然排除了 no-object 类别的索引，但没有在这一步直接删除 no-object 概率最高的 Query。**
+
+例如某个 Query：
+
+| 类别 | Softmax 概率 |
+|---|---:|
+| 植物 A | 0.02 |
+| 植物 B | 0.01 |
+| 其他前景类别 | 0.02 |
+| no-object | 0.95 |
+
+它的最高前景分数仍然只有 0.02。
+
+因此，实际应用中通常可以通过置信度阈值把这种低置信度预测过滤掉。
+
+### 16.4 Bounding Box 坐标还原
+
+模型输出：
+
+$$
+(c_x,c_y,w,h)\in[0,1]^4
+$$
+
+首先转换为：
+
+$$
+(x_1,y_1,x_2,y_2)
+$$
+
+再根据原图宽高还原为像素坐标：
+
+$$
+[x_1W,y_1H,x_2W,y_2H]
+$$
+
+官方 PostProcess 接收每张图片的原始尺寸，完成坐标缩放。
+
+这样得到的就是可以直接绘制在原始图片上的检测框。
+
+### 16.5 是否需要 NMS？
+
+不需要传统 NMS。
+
+原始 DETR 的设计是让 Query 在训练阶段通过一对一匹配学习集合预测。
+
+推理阶段：
+
+1. 计算每个 Query 的类别分数。
+2. 得到对应的 Bounding Box。
+3. 根据应用需求设置置信度阈值。
+4. 输出符合条件的检测结果。
+
+官方 PostProcess 本身不执行 NMS，也不固定使用某个置信度阈值。
+
+如果实际部署时又额外使用 NMS，那是应用层增加的后处理，并不是原始 DETR 的必要步骤。
+
+### 16.6 推理代码主干
+
+~~~python
+model.eval()
+
+with torch.no_grad():
+
+    # 1. 前向传播
+    outputs = model(samples)
+
+    # 2. 分类概率
+    prob = outputs["pred_logits"].softmax(-1)
+
+    # 3. 排除 no-object 类别后选择最高前景类别
+    scores, labels = prob[..., :-1].max(-1)
+
+    # 4. cxcywh 转换为 xyxy
+    boxes = box_cxcywh_to_xyxy(
+        outputs["pred_boxes"]
+    )
+
+    # 5. 根据原始图片尺寸还原坐标
+    boxes = boxes * scale_factors
+
+    # 6. 应用层根据阈值筛选
+    keep = scores > confidence_threshold
+
+    boxes = boxes[keep]
+    labels = labels[keep]
+    scores = scores[keep]
+~~~
+
+上面最后一步的阈值筛选是部署应用层的示意代码，并不是原始官方 PostProcess 中的固定操作。
+
+---
+
+## 17. 训练、验证和推理有什么区别？
+
+这是理解 DETR 实际使用方式时非常重要的一张对照表。
+
+首先要区分三个概念：
+
+- Training：训练模型参数。
+- Validation：验证模型效果，验证集有 GT。
+- Inference：部署时输入未知图片，通常没有 GT。
+
+| 对比项 | Training | Validation | Deployment Inference |
+|---|---|---|---|
+| 是否有 GT | 有 | 有 | 没有 |
+| 模型模式 | train | eval | eval |
+| 随机数据增强 | 有 | 无 | 无 |
+| 前向传播 | 有 | 有 | 有 |
+| Hungarian Matching | 有 | 计算验证 Loss 时有 | 无 |
+| Loss 计算 | 有 | 可以计算 | 无 |
+| Backward | 有 | 无 | 无 |
+| Optimizer 更新 | 有 | 无 | 无 |
+| PostProcess | 通常不用于训练 Loss | 有 | 有 |
+| NMS | 不需要 | 不需要 | 不需要 |
+
+### 17.1 为什么验证阶段也可能执行 Hungarian Matching？
+
+原始 DETR 的官方 evaluate 函数有一个容易忽略的地方：
+
+它在 model.eval() 和 no-grad 环境下，仍然会调用 criterion。
+
+为什么？
+
+因为验证集同样有 GT，可以计算验证 Loss，用于观察模型在未参与训练的数据上的表现。
+
+但这时：
+
+- 不进行反向传播。
+- 不执行 Optimizer 更新。
+- Hungarian Matching 只用于计算验证损失。
+- 同时使用 PostProcess 将预测框转换为 COCO 评估需要的格式，计算 AP 等指标。
+
+所以，**验证阶段可以执行 Matching 和 Loss，但它不是参数训练过程。**
+
+### 17.2 为什么纯推理不需要 Matching？
+
+因为模型训练完成后，已经学习到了如何利用 Query 产生目标预测。
+
+部署时只需要：
+
+$$
+Image\rightarrow Model
+\rightarrow Prediction
+\rightarrow PostProcess
+$$
+
+没有 GT，就没有办法计算预测与真实目标的匹配代价。
+
+也没有必要执行 Hungarian Matching。
+
+这也是 DETR 能够端到端推理的重要原因之一。
+
+### 17.3 model.eval() 和 torch.no_grad() 是一回事吗？
+
+不是。
+
+- model.eval()：切换模型内部模块的运行模式，例如 Dropout、BatchNorm。
+- torch.no_grad()：关闭当前计算过程的梯度记录，减少推理阶段的显存和计算开销。
+
+两者解决的是不同问题。
+
+推理时通常同时使用：
+
+~~~python
+model.eval()
+
+with torch.no_grad():
+    outputs = model(images)
+~~~
+
+---
+
+## 18. DETR 完整 Tensor Shape 汇总
 
 假设输入图片为 $800\times1280$，使用标准 DETR-R50，COCO 官方类别配置：
 
@@ -1244,7 +2226,7 @@ $$
 
 ---
 
-## 14. 原始 DETR 的优点与局限
+## 19. 原始 DETR 的优点与局限
 
 ### 14.1 优点
 
@@ -1297,7 +2279,7 @@ Attention 矩阵规模约为原来的 441 倍。这也是后来研究稀疏 Atte
 
 ---
 
-## 15. 原始 DETR 的一个变体：DC5
+## 20. 原始 DETR 的一个变体：DC5
 
 除了标准 R50，原始代码还支持 DETR-R50-DC5。
 
@@ -1318,7 +2300,7 @@ DC5 保留了更多空间细节，但 Encoder 的全局 Attention 也会显著�
 
 ---
 
-## 16. DETR 的分割扩展：从 Box 到 Mask
+## 21. DETR 的分割扩展：从 Box 到 Mask
 
 原始论文还展示了将 DETR 扩展到 Panoptic Segmentation 的方式。
 
@@ -1339,7 +2321,7 @@ DC5 保留了更多空间细节，但 Encoder 的全局 Attention 也会显著�
 
 ---
 
-## 17. 如何阅读 DETR 官方源码？
+## 22. 如何阅读 DETR 官方源码？
 
 建议按照数据流顺序阅读，而不是从仓库第一个文件开始逐行看。
 
@@ -1412,7 +2394,7 @@ models/matcher.py
 
 ---
 
-## 18. 总结：理解 DETR 最重要的是什么？
+## 23. 总结：理解 DETR 最重要的是什么？
 
 如果只记住原始 DETR 的核心数据流，可以记住下面这句话：
 
@@ -1444,3 +2426,5 @@ models/matcher.py
 7. [models/matcher.py](https://github.com/facebookresearch/detr/blob/main/models/matcher.py)：Hungarian Matching。
 8. [datasets/coco.py](https://github.com/facebookresearch/detr/blob/main/datasets/coco.py)：COCO 数据处理和输入预处理。
 9. [util/box_ops.py](https://github.com/facebookresearch/detr/blob/main/util/box_ops.py)：边界框格式转换和 IoU/GIoU。
+10. [engine.py](https://github.com/facebookresearch/detr/blob/main/engine.py)：训练循环、验证流程和反向传播。
+11. [main.py](https://github.com/facebookresearch/detr/blob/main/main.py)：优化器、学习率、训练 Epoch 和 Checkpoint 管理。

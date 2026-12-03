@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="850" viewBox="0 0 1600 850" role="img" aria-labelledby="title desc">
+<title id="title">DETR six decoder layers and auxiliary losses</title>
+<desc id="desc">Each of six decoder layers produces a hidden state and prediction heads. The last decoder output contributes the main loss, while the first five contribute auxiliary losses. Each layer performs its own Hungarian matching during training.</desc>
+<defs><marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker>
+<style>
+text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
+.h{font-size:32px;font-weight:700}.t{font-size:21px;font-weight:700}.s{font-size:17px;fill:#475569}.n{font-size:15px;fill:#64748b}
+.b{stroke-width:2.2;rx:14}.a{stroke:#64748b;stroke-width:2.5;fill:none;marker-end:url(#a)}
+</style></defs>
+<rect width="1600" height="850" fill="#fbfcfe"/>
+<text x="800" y="58" text-anchor="middle" class="h">DETR Decoder Auxiliary Loss：六层输出都参与训练</text>
+<text x="800" y="92" text-anchor="middle" class="n">前五层提供辅助监督 · 第六层提供最终主监督</text>
+<g>
+<rect x="55" y="145" width="220" height="88" class="b" fill="#e9f5f0" stroke="#438b72"/><text x="165" y="180" text-anchor="middle" class="t">Decoder Layer 1</text><text x="165" y="210" text-anchor="middle" class="s">[B, 100, 256]</text>
+<rect x="305" y="145" width="220" height="88" class="b" fill="#e9f5f0" stroke="#438b72"/><text x="415" y="180" text-anchor="middle" class="t">Decoder Layer 2</text><text x="415" y="210" text-anchor="middle" class="s">[B, 100, 256]</text>
+<rect x="555" y="145" width="220" height="88" class="b" fill="#e9f5f0" stroke="#438b72"/><text x="665" y="180" text-anchor="middle" class="t">Decoder Layer 3</text><text x="665" y="210" text-anchor="middle" class="s">[B, 100, 256]</text>
+<rect x="805" y="145" width="220" height="88" class="b" fill="#e9f5f0" stroke="#438b72"/><text x="915" y="180" text-anchor="middle" class="t">Decoder Layer 4</text><text x="915" y="210" text-anchor="middle" class="s">[B, 100, 256]</text>
+<rect x="1055" y="145" width="220" height="88" class="b" fill="#e9f5f0" stroke="#438b72"/><text x="1165" y="180" text-anchor="middle" class="t">Decoder Layer 5</text><text x="1165" y="210" text-anchor="middle" class="s">[B, 100, 256]</text>
+<rect x="1305" y="145" width="240" height="88" class="b" fill="#e8f1fb" stroke="#4f83b7"/><text x="1425" y="180" text-anchor="middle" class="t">Decoder Layer 6</text><text x="1425" y="210" text-anchor="middle" class="s">[B, 100, 256]</text>
+</g>
+<g>
+<path d="M165 233 V285" class="a"/><path d="M415 233 V285" class="a"/><path d="M665 233 V285" class="a"/><path d="M915 233 V285" class="a"/><path d="M1165 233 V285" class="a"/><path d="M1425 233 V285" class="a"/>
+<rect x="55" y="290" width="220" height="78" class="b" fill="#eef2f7" stroke="#64748b"/><text x="165" y="323" text-anchor="middle" class="t">Shared Heads</text><text x="165" y="350" text-anchor="middle" class="s">Class + Box</text>
+<rect x="305" y="290" width="220" height="78" class="b" fill="#eef2f7" stroke="#64748b"/><text x="415" y="323" text-anchor="middle" class="t">Shared Heads</text><text x="415" y="350" text-anchor="middle" class="s">Class + Box</text>
+<rect x="555" y="290" width="220" height="78" class="b" fill="#eef2f7" stroke="#64748b"/><text x="665" y="323" text-anchor="middle" class="t">Shared Heads</text><text x="665" y="350" text-anchor="middle" class="s">Class + Box</text>
+<rect x="805" y="290" width="220" height="78" class="b" fill="#eef2f7" stroke="#64748b"/><text x="915" y="323" text-anchor="middle" class="t">Shared Heads</text><text x="915" y="350" text-anchor="middle" class="s">Class + Box</text>
+<rect x="1055" y="290" width="220" height="78" class="b" fill="#eef2f7" stroke="#64748b"/><text x="1165" y="323" text-anchor="middle" class="t">Shared Heads</text><text x="1165" y="350" text-anchor="middle" class="s">Class + Box</text>
+<rect x="1305" y="290" width="240" height="78" class="b" fill="#eef2f7" stroke="#64748b"/><text x="1425" y="323" text-anchor="middle" class="t">Shared Heads</text><text x="1425" y="350" text-anchor="middle" class="s">Class + Box</text>
+</g>
+<g>
+<path d="M165 368 V425" class="a"/><path d="M415 368 V425" class="a"/><path d="M665 368 V425" class="a"/><path d="M915 368 V425" class="a"/><path d="M1165 368 V425" class="a"/><path d="M1425 368 V425" class="a"/>
+<rect x="55" y="430" width="220" height="92" class="b" fill="#f5effb" stroke="#9274b8"/><text x="165" y="467" text-anchor="middle" class="t">Matcher 1</text><text x="165" y="498" text-anchor="middle" class="s">独立匹配 GT</text>
+<rect x="305" y="430" width="220" height="92" class="b" fill="#f5effb" stroke="#9274b8"/><text x="415" y="467" text-anchor="middle" class="t">Matcher 2</text><text x="415" y="498" text-anchor="middle" class="s">独立匹配 GT</text>
+<rect x="555" y="430" width="220" height="92" class="b" fill="#f5effb" stroke="#9274b8"/><text x="665" y="467" text-anchor="middle" class="t">Matcher 3</text><text x="665" y="498" text-anchor="middle" class="s">独立匹配 GT</text>
+<rect x="805" y="430" width="220" height="92" class="b" fill="#f5effb" stroke="#9274b8"/><text x="915" y="467" text-anchor="middle" class="t">Matcher 4</text><text x="915" y="498" text-anchor="middle" class="s">独立匹配 GT</text>
+<rect x="1055" y="430" width="220" height="92" class="b" fill="#f5effb" stroke="#9274b8"/><text x="1165" y="467" text-anchor="middle" class="t">Matcher 5</text><text x="1165" y="498" text-anchor="middle" class="s">独立匹配 GT</text>
+<rect x="1305" y="430" width="240" height="92" class="b" fill="#f5effb" stroke="#9274b8"/><text x="1425" y="467" text-anchor="middle" class="t">Matcher 6</text><text x="1425" y="498" text-anchor="middle" class="s">独立匹配 GT</text>
+</g>
+<g>
+<path d="M165 522 V585" class="a"/><path d="M415 522 V585" class="a"/><path d="M665 522 V585" class="a"/><path d="M915 522 V585" class="a"/><path d="M1165 522 V585" class="a"/><path d="M1425 522 V585" class="a"/>
+<rect x="55" y="590" width="220" height="88" class="b" fill="#fff4e5" stroke="#c38b3e"/><text x="165" y="627" text-anchor="middle" class="t">Aux Loss 1</text><text x="165" y="655" text-anchor="middle" class="s">CE + L1 + GIoU</text>
+<rect x="305" y="590" width="220" height="88" class="b" fill="#fff4e5" stroke="#c38b3e"/><text x="415" y="627" text-anchor="middle" class="t">Aux Loss 2</text><text x="415" y="655" text-anchor="middle" class="s">CE + L1 + GIoU</text>
+<rect x="555" y="590" width="220" height="88" class="b" fill="#fff4e5" stroke="#c38b3e"/><text x="665" y="627" text-anchor="middle" class="t">Aux Loss 3</text><text x="665" y="655" text-anchor="middle" class="s">CE + L1 + GIoU</text>
+<rect x="805" y="590" width="220" height="88" class="b" fill="#fff4e5" stroke="#c38b3e"/><text x="915" y="627" text-anchor="middle" class="t">Aux Loss 4</text><text x="915" y="655" text-anchor="middle" class="s">CE + L1 + GIoU</text>
+<rect x="1055" y="590" width="220" height="88" class="b" fill="#fff4e5" stroke="#c38b3e"/><text x="1165" y="627" text-anchor="middle" class="t">Aux Loss 5</text><text x="1165" y="655" text-anchor="middle" class="s">CE + L1 + GIoU</text>
+<rect x="1305" y="590" width="240" height="88" class="b" fill="#e8f1fb" stroke="#4f83b7"/><text x="1425" y="627" text-anchor="middle" class="t">Main Loss 6</text><text x="1425" y="655" text-anchor="middle" class="s">CE + L1 + GIoU</text>
+</g>
+<path d="M165 678 V740 H800" class="a"/><path d="M415 678 V740 H800" class="a"/><path d="M665 678 V740 H800" class="a"/><path d="M915 678 V740 H800" class="a"/><path d="M1165 678 V740 H800" class="a"/><path d="M1425 678 V740 H800" class="a"/>
+<rect x="400" y="750" width="800" height="65" class="b" fill="#e9f5f0" stroke="#438b72"/>
+<text x="800" y="791" text-anchor="middle" class="t">Total Training Loss = Aux Losses 1–5 + Main Loss 6</text>
+<text x="800" y="840" text-anchor="middle" class="n">推理时只使用第六层输出；辅助 Loss 只服务于训练监督。</text>
+</svg>

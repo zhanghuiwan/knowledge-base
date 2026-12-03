@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title desc">
+<title id="title">DETR loss decomposition and unmatched query supervision</title>
+<desc id="desc">The Hungarian assignment matches three of one hundred queries to three ground truth objects. All queries receive classification labels, but only matched queries receive box regression losses.</desc>
+<defs><marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker>
+<style>
+text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
+.h{font-size:32px;font-weight:700}.t{font-size:23px;font-weight:700}.s{font-size:18px;fill:#475569}.n{font-size:16px;fill:#64748b}
+.b{stroke-width:2.5;rx:16}.a{stroke:#64748b;stroke-width:3;fill:none;marker-end:url(#a)}
+</style></defs>
+<rect width="1600" height="900" fill="#fbfcfe"/>
+<text x="800" y="60" text-anchor="middle" class="h">DETR Loss：所有 Query 都做分类，只有匹配 Query 做框回归</text>
+<rect x="70" y="125" width="440" height="110" class="b" fill="#eef2f7" stroke="#64748b"/>
+<text x="290" y="170" text-anchor="middle" class="t">100 Predictions</text><text x="290" y="205" text-anchor="middle" class="s">100 个 Query，每个有 logits + box</text>
+<rect x="1090" y="125" width="440" height="110" class="b" fill="#fff4e5" stroke="#c38b3e"/>
+<text x="1310" y="170" text-anchor="middle" class="t">3 Ground Truth Objects</text><text x="1310" y="205" text-anchor="middle" class="s">每个有 class label + box</text>
+<path d="M510 180 H690" class="a"/><path d="M1090 180 H910" class="a"/>
+<rect x="690" y="125" width="220" height="110" class="b" fill="#f5effb" stroke="#9274b8"/>
+<text x="800" y="170" text-anchor="middle" class="t">Hungarian</text><text x="800" y="205" text-anchor="middle" class="s">100 × 3 Cost Matrix</text>
+<path d="M800 235 V285" class="a"/>
+<rect x="70" y="295" width="690" height="155" class="b" fill="#e9f5f0" stroke="#438b72"/>
+<text x="415" y="340" text-anchor="middle" class="t">3 Matched Queries</text>
+<text x="415" y="382" text-anchor="middle" class="s">Query A ↔ GT 1 · Query B ↔ GT 2 · Query C ↔ GT 3</text>
+<text x="415" y="420" text-anchor="middle" class="n">Classification CE + Box L1 + GIoU</text>
+<rect x="840" y="295" width="690" height="155" class="b" fill="#f1f5f9" stroke="#94a3b8"/>
+<text x="1185" y="340" text-anchor="middle" class="t">97 Unmatched Queries</text>
+<text x="1185" y="382" text-anchor="middle" class="s">没有对应 GT</text>
+<text x="1185" y="420" text-anchor="middle" class="n">Classification CE → no-object · No Box Loss</text>
+<path d="M415 450 V510" class="a"/><path d="M1185 450 V510" class="a"/>
+<rect x="70" y="520" width="690" height="135" class="b" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="415" y="566" text-anchor="middle" class="t">Classification Loss</text>
+<text x="415" y="608" text-anchor="middle" class="s">100 Queries：3 个前景类别 + 97 个 no-object</text>
+<rect x="840" y="520" width="690" height="135" class="b" fill="#fff4e5" stroke="#c38b3e"/>
+<text x="1185" y="566" text-anchor="middle" class="t">Box Regression Losses</text>
+<text x="1185" y="608" text-anchor="middle" class="s">仅 3 个匹配对：L1 + GIoU</text>
+<path d="M415 655 V710 H800" class="a"/><path d="M1185 655 V710 H800" class="a"/>
+<rect x="390" y="720" width="820" height="115" class="b" fill="#eef2f7" stroke="#64748b"/>
+<text x="800" y="765" text-anchor="middle" class="t">Total Loss</text>
+<text x="800" y="805" text-anchor="middle" class="s">L = Lcls + 5 × Lbbox + 2 × Lgiou (+ Auxiliary Decoder Losses)</text>
+<text x="800" y="875" text-anchor="middle" class="n">no-object 权重 eos_coef = 0.1；未匹配 Query 并非没有梯度，只是不计算 Box Loss。</text>
+</svg>

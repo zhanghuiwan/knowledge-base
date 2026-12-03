@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="900" viewBox="0 0 1700 900" role="img" aria-labelledby="title desc">
+<title id="title">DETR training validation inference comparison</title>
+<desc id="desc">Three parallel lanes compare training, validation, and deployment inference. Training has targets, matching, losses and backward updates. Validation has targets and metrics but no gradients. Inference has no targets and only postprocessing.</desc>
+<defs><marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker>
+<style>
+text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
+.h{font-size:32px;font-weight:700}.t{font-size:23px;font-weight:700}.s{font-size:18px;fill:#475569}.n{font-size:16px;fill:#64748b}
+.b{stroke-width:2.5;rx:16}.a{stroke:#64748b;stroke-width:3;fill:none;marker-end:url(#a)}
+</style></defs>
+<rect width="1700" height="900" fill="#fbfcfe"/>
+<text x="850" y="60" text-anchor="middle" class="h">DETR：Training、Validation 与 Deployment Inference</text>
+<g>
+<rect x="45" y="115" width="510" height="710" rx="22" fill="#f3f7fc" stroke="#4f83b7" stroke-width="2"/>
+<text x="300" y="160" text-anchor="middle" class="t">Training</text><text x="300" y="190" text-anchor="middle" class="n">有 GT · 更新参数</text>
+<rect x="105" y="225" width="390" height="72" class="b" fill="#eef2f7" stroke="#64748b"/><text x="300" y="270" text-anchor="middle" class="s">Image + GT</text>
+<path d="M300 297 V330" class="a"/>
+<rect x="105" y="335" width="390" height="82" class="b" fill="#e8f1fb" stroke="#4f83b7"/><text x="300" y="370" text-anchor="middle" class="t">DETR Forward</text><text x="300" y="400" text-anchor="middle" class="n">预测 logits 和 boxes</text>
+<path d="M300 417 V450" class="a"/>
+<rect x="105" y="455" width="390" height="72" class="b" fill="#f5effb" stroke="#9274b8"/><text x="300" y="500" text-anchor="middle" class="s">Hungarian Matching</text>
+<path d="M300 527 V560" class="a"/>
+<rect x="105" y="565" width="390" height="72" class="b" fill="#fff4e5" stroke="#c38b3e"/><text x="300" y="610" text-anchor="middle" class="s">Loss Calculation</text>
+<path d="M300 637 V670" class="a"/>
+<rect x="105" y="675" width="390" height="90" class="b" fill="#e9f5f0" stroke="#438b72"/><text x="300" y="711" text-anchor="middle" class="t">Backward + Optimizer</text><text x="300" y="744" text-anchor="middle" class="n">更新模型参数</text>
+</g>
+<g>
+<rect x="595" y="115" width="510" height="710" rx="22" fill="#f5f8f5" stroke="#438b72" stroke-width="2"/>
+<text x="850" y="160" text-anchor="middle" class="t">Validation</text><text x="850" y="190" text-anchor="middle" class="n">有 GT · 不更新参数</text>
+<rect x="655" y="225" width="390" height="72" class="b" fill="#eef2f7" stroke="#64748b"/><text x="850" y="270" text-anchor="middle" class="s">Validation Image + GT</text>
+<path d="M850 297 V330" class="a"/>
+<rect x="655" y="335" width="390" height="82" class="b" fill="#e8f1fb" stroke="#4f83b7"/><text x="850" y="370" text-anchor="middle" class="t">DETR Forward</text><text x="850" y="400" text-anchor="middle" class="n">model.eval() + no_grad</text>
+<path d="M850 417 V450" class="a"/>
+<rect x="655" y="455" width="390" height="72" class="b" fill="#f5effb" stroke="#9274b8"/><text x="850" y="500" text-anchor="middle" class="s">Optional Matching + Val Loss</text>
+<path d="M850 527 V560" class="a"/>
+<rect x="655" y="565" width="390" height="72" class="b" fill="#fff4e5" stroke="#c38b3e"/><text x="850" y="610" text-anchor="middle" class="s">PostProcess + COCO Metrics</text>
+<rect x="655" y="675" width="390" height="90" class="b" fill="#eef2f7" stroke="#64748b"/><text x="850" y="711" text-anchor="middle" class="t">Record AP / Validation Loss</text><text x="850" y="744" text-anchor="middle" class="n">不执行 backward 和 optimizer.step</text>
+</g>
+<g>
+<rect x="1145" y="115" width="510" height="710" rx="22" fill="#fbf7f1" stroke="#c38b3e" stroke-width="2"/>
+<text x="1400" y="160" text-anchor="middle" class="t">Deployment Inference</text><text x="1400" y="190" text-anchor="middle" class="n">无 GT · 只产生预测</text>
+<rect x="1205" y="225" width="390" height="72" class="b" fill="#eef2f7" stroke="#64748b"/><text x="1400" y="270" text-anchor="middle" class="s">Image Only</text>
+<path d="M1400 297 V330" class="a"/>
+<rect x="1205" y="335" width="390" height="82" class="b" fill="#e8f1fb" stroke="#4f83b7"/><text x="1400" y="370" text-anchor="middle" class="t">DETR Forward</text><text x="1400" y="400" text-anchor="middle" class="n">model.eval() + no_grad</text>
+<path d="M1400 417 V450" class="a"/>
+<rect x="1205" y="455" width="390" height="72" class="b" fill="#fff4e5" stroke="#c38b3e"/><text x="1400" y="500" text-anchor="middle" class="s">Softmax + Box Conversion</text>
+<path d="M1400 527 V560" class="a"/>
+<rect x="1205" y="565" width="390" height="72" class="b" fill="#e9f5f0" stroke="#438b72"/><text x="1400" y="610" text-anchor="middle" class="s">Threshold + Final Detections</text>
+<rect x="1205" y="675" width="390" height="90" class="b" fill="#eef2f7" stroke="#64748b"/><text x="1400" y="711" text-anchor="middle" class="t">No Matching / No Loss</text><text x="1400" y="744" text-anchor="middle" class="n">No GT · No Backward · No NMS</text>
+</g>
+<text x="850" y="870" text-anchor="middle" class="n">官方验证代码可以在有 GT 时计算验证 Loss；部署推理没有 GT，因此不运行 Criterion 和 Hungarian Matcher。</text>
+</svg>
