@@ -6,6 +6,7 @@ title: 文章
 
 目前收录以下文章：
 
+- [通用基础知识：从算法原理到视觉模型应用](/articles/algorithm-basics/)
 - [YOLOv1：网络结构、Confidence、Loss 与完整训练推理解析](/articles/yolov1/)
 - [YOLOv2 与 YOLO9000：Anchor、Darknet-19、Passthrough 与联合训练](/articles/yolov2/)
 - [YOLO11：网络架构、训练机制与源码解析](/articles/yolo11/)

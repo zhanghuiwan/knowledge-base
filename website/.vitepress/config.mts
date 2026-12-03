@@ -25,6 +25,7 @@ export default defineConfig({
     nav: [{ text: '首页', link: '/' }, { text: '文章', link: '/articles/' }],
     sidebar: { '/articles/': [{ text: '知识文章', items: [
       { text: '文章总览', link: '/articles/' },
+      { text: '通用基础知识', link: '/articles/algorithm-basics/' },
       { text: 'YOLOv1', link: '/articles/yolov1/' },
       { text: 'YOLOv2 / YOLO9000', link: '/articles/yolov2/' },
       { text: 'YOLO11', link: '/articles/yolo11/' },
