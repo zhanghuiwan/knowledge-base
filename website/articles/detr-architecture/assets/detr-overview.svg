@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1390" viewBox="0 0 1500 1390" role="img" aria-labelledby="title desc">
+<title id="title">DETR-R50 overall architecture</title>
+<desc id="desc">Standard DETR-R50 image-to-detection pipeline with ResNet-50, projection, flattening, encoder, learned object queries, decoder, classification and box heads.</desc>
+<defs>
+  <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker>
+  <style>
+    text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
+    .h{font-size:34px;font-weight:700}.sub{font-size:18px;fill:#64748b}
+    .t{font-size:23px;font-weight:650}.s{font-size:18px;fill:#475569}
+    .tiny{font-size:16px;fill:#64748b}
+    .box{stroke-width:2.5;rx:18}
+    .line{stroke:#64748b;stroke-width:3;fill:none;marker-end:url(#arrow)}
+  </style>
+</defs>
+<rect width="1500" height="1390" fill="#fbfcfe"/>
+<text x="750" y="62" text-anchor="middle" class="h">DETR-R50：从图像到集合预测</text>
+<text x="750" y="96" text-anchor="middle" class="sub">标准目标检测版 · 以 800 × 1280 输入为例 · Batch-first Shape</text>
+<rect x="500" y="130" width="500" height="95" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="750" y="169" text-anchor="middle" class="t">Input Image</text>
+<text x="750" y="200" text-anchor="middle" class="s">[B, 3, 800, 1280]</text>
+<path d="M750 225 V270" class="line"/>
+<rect x="430" y="275" width="640" height="115" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="750" y="319" text-anchor="middle" class="t">ResNet-50 Backbone</text>
+<text x="750" y="353" text-anchor="middle" class="s">Layer4 / C5 only · stride 32</text>
+<text x="750" y="378" text-anchor="middle" class="tiny">[B, 2048, 25, 40]</text>
+<path d="M750 390 V435" class="line"/>
+<rect x="430" y="440" width="640" height="100" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="750" y="482" text-anchor="middle" class="t">1 × 1 Conv Projection + Flatten</text>
+<text x="750" y="515" text-anchor="middle" class="s">2048 → 256 channels · 25 × 40 → 1000 Tokens</text>
+<path d="M750 540 V585" class="line"/>
+<rect x="430" y="590" width="640" height="115" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="750" y="633" text-anchor="middle" class="t">Transformer Encoder × 6</text>
+<text x="750" y="668" text-anchor="middle" class="s">Global Self-Attention · 8 Heads · FFN 256 → 2048 → 256</text>
+<text x="750" y="692" text-anchor="middle" class="tiny">Memory: [B, 1000, 256]</text>
+<path d="M750 705 V765" class="line"/>
+<rect x="65" y="785" width="410" height="125" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="270" y="829" text-anchor="middle" class="t">Learned Object Queries</text>
+<text x="270" y="865" text-anchor="middle" class="s">Embedding [100, 256]</text>
+<text x="270" y="891" text-anchor="middle" class="tiny">Decoder content tgt is initialized to zero</text>
+<rect x="560" y="785" width="640" height="125" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="880" y="829" text-anchor="middle" class="t">Transformer Decoder × 6</text>
+<text x="880" y="865" text-anchor="middle" class="s">Query Self-Attention → Image Cross-Attention → FFN</text>
+<text x="880" y="891" text-anchor="middle" class="tiny">100 Queries read from 1000 image Tokens</text>
+<path d="M475 848 H555" class="line"/>
+<path d="M750 705 V748 H880 V780" class="line"/>
+<text x="1110" y="750" text-anchor="middle" class="tiny">Memory + 2D Position</text>
+<path d="M880 910 V955" class="line"/>
+<rect x="560" y="960" width="640" height="82" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="880" y="994" text-anchor="middle" class="t">Decoder Output</text>
+<text x="880" y="1025" text-anchor="middle" class="s">[B, 100, 256] · 100 instance-level feature slots</text>
+<path d="M880 1042 V1080 H460 V1110" class="line"/>
+<path d="M880 1080 H1050 V1110" class="line"/>
+<rect x="185" y="1115" width="550" height="110" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="460" y="1158" text-anchor="middle" class="t">Classification Head</text>
+<text x="460" y="1194" text-anchor="middle" class="s">Linear 256 → K + 1</text>
+<rect x="775" y="1115" width="550" height="110" class="box" fill="#fff4e5" stroke="#c38b3e"/>
+<text x="1050" y="1158" text-anchor="middle" class="t">Bounding Box Head</text>
+<text x="1050" y="1194" text-anchor="middle" class="s">3-layer MLP 256 → 256 → 256 → 4 + Sigmoid</text>
+<path d="M460 1225 V1260 H750 V1280" class="line"/>
+<path d="M1050 1225 V1260 H750" stroke="#64748b" stroke-width="3" fill="none"/>
+<rect x="400" y="1285" width="700" height="80" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="750" y="1318" text-anchor="middle" class="t">PostProcess：Labels + Scores + Boxes</text>
+<text x="750" y="1348" text-anchor="middle" class="s">[B, 100, K+1] + [B, 100, 4] · no NMS</text>
+</svg>
