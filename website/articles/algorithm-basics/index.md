@@ -1218,7 +1218,947 @@ flowchart TD
 
 ---
 
-## 3. NMS 与匈牙利算法的区别
+## 3. FPN + PAN：多尺度特征融合网络
+
+### 3.1 为什么目标检测需要多尺度特征？
+
+先从一个实际问题开始：同一张图片中，可能同时出现一辆汽车、一只猫和一只很小的鸟。
+
+它们在图片中的尺寸差异很大：
+
+- 汽车可能占据几百个像素。
+- 猫可能占据几十到几百个像素。
+- 远处的小鸟可能只有十几个像素。
+
+如果检测器只使用一个尺度的特征图，就很难同时兼顾这些目标。
+
+CNN 的一个重要特点是：随着网络不断向后传播，特征图的空间尺寸逐渐变小，而通道数通常逐渐增加。
+
+例如输入一张 $640\times640$ 的图片，经过 ResNet-50 的不同 Stage 后，可以得到：
+
+| Backbone Stage | 特征名称 | 相对步长（Stride） | 特征图尺寸 | 通道数 |
+|---|---|---:|---:|---:|
+| conv2_x | C2 | 4 | $160\times160$ | 256 |
+| conv3_x | C3 | 8 | $80\times80$ | 512 |
+| conv4_x | C4 | 16 | $40\times40$ | 1024 |
+| conv5_x | C5 | 32 | $20\times20$ | 2048 |
+
+这里的 Stride 表示特征图相对于输入图片的总下采样倍数。例如 C3 的 Stride=8，输入图片的宽、高分别缩小为原来的 $1/8$。
+
+这些特征图有一个重要区别：
+
+**浅层特征：空间分辨率高，细节和定位信息丰富，但语义表达相对弱。**
+
+例如 C2、C3 仍保留较多边缘、纹理、轮廓和局部结构信息，但它们未必能够充分理解某个局部究竟属于植物、汽车还是背景。
+
+**深层特征：空间分辨率低，语义信息更强，但精细的空间位置信息有所损失。**
+
+例如 C5 经过多次卷积和下采样，具有更大的感受野，能够利用更广泛的上下文判断目标类别，但 $20\times20$ 的特征图很难精确表达非常细小的边界和局部结构。
+
+这就产生了一个矛盾：
+
+- 检测小目标，需要相对高分辨率的特征。
+- 判断目标是什么，需要足够强的语义特征。
+- 检测大目标，需要较大的感受野和上下文信息。
+
+FPN 和 PAN 正是围绕这个矛盾设计的多尺度特征融合结构。
+
+### 3.2 先理解几个容易混淆的名称
+
+在介绍结构之前，先统一符号。
+
+| 符号 | 含义 | 来源 |
+|---|---|---|
+| C2、C3、C4、C5 | Backbone 不同 Stage 输出的原始特征 | Backbone |
+| P2、P3、P4、P5 | FPN 融合后得到的多尺度特征 | FPN |
+| N2、N3、N4、N5 | 原始 PANet 底向上路径增强后生成的特征 | PANet 论文中的记号 |
+| P3/8 | 步长为 8 的特征层，通常用于小目标检测 | 检测器配置 |
+| P4/16 | 步长为 16 的特征层，通常用于中等尺度目标 | 检测器配置 |
+| P5/32 | 步长为 32 的特征层，通常用于大尺度目标 | 检测器配置 |
+
+注意：不同论文、模型和代码库不一定严格使用相同的命名方式。这里使用的是目标检测中最常见的一套记号。
+
+另外，FPN 中的 Bottom-up Pathway 和 PAN 中的 Bottom-up Path Augmentation 不是一回事：
+
+- FPN 的 Bottom-up Pathway 通常指 Backbone 自身从高分辨率到低分辨率的正常前向特征提取过程。
+- PAN 的 Bottom-up Path Augmentation 是在 FPN 输出之后额外增加的一条从高分辨率向低分辨率传递信息的路径。
+
+这个区别非常重要。
+
+### 3.3 FPN：Feature Pyramid Network（特征金字塔网络）
+
+<text></text>
+
+FPN 最早由 Tsung-Yi Lin 等人在 2017 年的 CVPR 论文《Feature Pyramid Networks for Object Detection》中提出。
+
+论文的核心想法是：
+
+**利用 CNN 本身已经产生的多层级特征，通过自顶向下路径和横向连接，让不同分辨率的特征图都具有较强的语义信息。**
+
+原始 FPN 由三个部分组成：
+
+1. Backbone 的自底向上特征提取路径。
+2. Top-down Pathway（自顶向下路径）。
+3. Lateral Connections（横向连接）。
+
+#### 3.3.1 整体结构
+
+以 ResNet-50 为例：
+
+~~~mermaid
+flowchart TB
+    IMG["输入图片 640 × 640"] --> BB["ResNet-50 Backbone"]
+    BB --> C2["C2：256 × 160 × 160"]
+    BB --> C3["C3：512 × 80 × 80"]
+    BB --> C4["C4：1024 × 40 × 40"]
+    BB --> C5["C5：2048 × 20 × 20"]
+
+    C5 --> L5["1 × 1 Conv"]
+    L5 --> M5["M5：256 × 20 × 20"]
+
+    M5 --> U4["2 倍上采样"]
+    C4 --> L4["1 × 1 Conv"]
+    L4 --> A4["逐元素相加"]
+    U4 --> A4
+    A4 --> M4["M4：256 × 40 × 40"]
+
+    M4 --> U3["2 倍上采样"]
+    C3 --> L3["1 × 1 Conv"]
+    L3 --> A3["逐元素相加"]
+    U3 --> A3
+    A3 --> M3["M3：256 × 80 × 80"]
+
+    M3 --> U2["2 倍上采样"]
+    C2 --> L2["1 × 1 Conv"]
+    L2 --> A2["逐元素相加"]
+    U2 --> A2
+    A2 --> M2["M2：256 × 160 × 160"]
+
+    M2 --> P2["3 × 3 Conv → P2"]
+    M3 --> P3["3 × 3 Conv → P3"]
+    M4 --> P4["3 × 3 Conv → P4"]
+    M5 --> P5["3 × 3 Conv → P5"]
+~~~
+
+这张图表达了 FPN 的核心数据流：
+
+- Backbone 先产生 C2、C3、C4、C5。
+- 从最深层 C5 开始，逐级向高分辨率方向传播。
+- 每一级都与 Backbone 中相同分辨率的特征进行融合。
+- 最终得到 P2、P3、P4、P5。
+
+#### 3.3.2 第一步：横向连接（Lateral Connection）
+
+先看 Backbone 输出：
+
+$
+C_2\in\mathbb{R}^{B\times256\times160\times160}
+$
+
+$
+C_3\in\mathbb{R}^{B\times512\times80\times80}
+$
+
+$
+C_4\in\mathbb{R}^{B\times1024\times40\times40}
+$
+
+$
+C_5\in\mathbb{R}^{B\times2048\times20\times20}
+$
+
+它们不仅空间尺寸不同，通道数也不同。
+
+如果要直接把它们相加，首先必须让对应层的通道数一致。
+
+因此，FPN 在每个 Backbone Stage 的输出上使用一个 $1\times1$ 卷积，将通道数统一到 256。
+
+例如：
+
+$
+C_5:
+[B,2048,20,20]
+$
+
+经过 $1\times1$ Conv：
+
+$
+L_5:
+[B,256,20,20]
+$
+
+同理：
+
+| 输入 | $1\times1$ Conv 后 |
+|---|---|
+| C2：$[B,256,160,160]$ | $[B,256,160,160]$ |
+| C3：$[B,512,80,80]$ | $[B,256,80,80]$ |
+| C4：$[B,1024,40,40]$ | $[B,256,40,40]$ |
+| C5：$[B,2048,20,20]$ | $[B,256,20,20]$ |
+
+这里的 $1\times1$ 卷积主要用于通道投影，不改变特征图的高和宽。
+
+为什么使用 $1\times1$ 卷积，而不是直接截断通道或者简单取平均？
+
+因为卷积可以通过可学习的权重，对输入通道进行线性组合，学习哪些通道信息应该保留、如何映射到统一的特征空间。
+
+这一步只解决通道维度的问题，还没有完成多尺度融合。
+
+#### 3.3.3 第二步：自顶向下路径（Top-down Pathway）
+
+FPN 从最深层的 C5 开始。
+
+先通过 $1\times1$ 卷积得到：
+
+$
+M_5=L_5(C_5)
+$
+
+其形状为：
+
+$
+M_5:[B,256,20,20]
+$
+
+然后将 M5 上采样 2 倍：
+
+$
+Up(M_5):[B,256,40,40]
+$
+
+为什么要上采样？
+
+因为下一层 C4 的空间尺寸是 $40\times40$。只有把 M5 的空间尺寸调整到相同大小，才能与 C4 对应位置的特征进行融合。
+
+接下来继续向浅层传播：
+
+$
+M_4=L_4(C_4)+Up(M_5)
+$
+
+得到：
+
+$
+M_4:[B,256,40,40]
+$
+
+再上采样：
+
+$
+Up(M_4):[B,256,80,80]
+$
+
+与 C3 对应的横向特征相加：
+
+$
+M_3=L_3(C_3)+Up(M_4)
+$
+
+得到：
+
+$
+M_3:[B,256,80,80]
+$
+
+最后继续：
+
+$
+M_2=L_2(C_2)+Up(M_3)
+$
+
+得到：
+
+$
+M_2:[B,256,160,160]
+$
+
+这样，深层语义信息就从 C5 一直传播到了 C2。
+
+#### 3.3.4 为什么要进行横向融合？
+
+这一步是 FPN 最重要的设计。
+
+假设只进行上采样，不与浅层特征融合：
+
+- M5 可以变成 $40\times40$、$80\times80$。
+- 但它本质上仍然来自深层的低分辨率特征。
+- 上采样只是增加空间尺寸，不会凭空恢复已经丢失的边缘、纹理和精细位置细节。
+
+因此，FPN 需要把上采样后的深层特征，与 Backbone 中同分辨率的浅层特征融合。
+
+两者分别提供：
+
+| 特征来源 | 主要优势 |
+|---|---|
+| Top-down 深层特征 | 类别语义、上下文、较强的目标表达能力 |
+| Lateral 浅层特征 | 边缘、纹理、局部结构、较精确的空间定位 |
+
+通过融合，使高分辨率特征不再只是低层纹理，而是同时包含更强的语义信息。
+
+这里可以把 FPN 理解为：
+
+**把深层的语义信息逐级传递给浅层，让高分辨率特征也能够理解目标是什么。**
+
+#### 3.3.5 第三步：3×3 卷积得到最终 P 特征
+
+前面得到的是融合中间结果 M2、M3、M4、M5。
+
+原始 FPN 会对每一级融合结果再使用一个 $3\times3$ 卷积，得到最终输出：
+
+$
+P_i=Conv_{3\times3}(M_i)
+$
+
+例如：
+
+$
+P_3=Conv_{3\times3}(M_3)
+$
+
+输入和输出形状均为：
+
+$
+[B,256,80,80]
+$
+
+这个卷积主要用于进一步处理融合后的特征，并缓解上采样可能带来的混叠等问题。
+
+最终：
+
+| 输出 | 特征尺寸 | 通道数 | 相对步长 |
+|---|---:|---:|---:|
+| P2 | $160\times160$ | 256 | 4 |
+| P3 | $80\times80$ | 256 | 8 |
+| P4 | $40\times40$ | 256 | 16 |
+| P5 | $20\times20$ | 256 | 32 |
+
+这样，FPN 就获得了一个多尺度特征金字塔。
+
+原始论文中，各层使用统一的 256 通道，便于在不同尺度上使用共享的预测头。实际检测器可以采用其他通道数或不同的融合方式。
+
+#### 3.3.6 FPN 为什么采用相加（Add），而不是拼接（Concat）？
+
+这是理解原始 FPN 和 YOLO Neck 区别的关键。
+
+原始 FPN 的融合操作是逐元素相加：
+
+$
+M_i=L_i(C_i)+Up(M_{i+1})
+$
+
+因此，两路特征必须具有相同的：
+
+- Batch Size
+- Channel
+- Height
+- Width
+
+例如：
+
+$
+A:[B,256,40,40]
+$
+
+$
+B:[B,256,40,40]
+$
+
+相加后：
+
+$
+A+B:[B,256,40,40]
+$
+
+通道数不会增加。
+
+而 Concat 是沿通道维度拼接：
+
+$
+Concat(A,B):[B,512,40,40]
+$
+
+两种方式的区别：
+
+| 操作 | 计算方式 | 输出通道 | 特点 |
+|---|---|---:|---|
+| Add | 对应位置逐元素相加 | 保持不变 | 计算和显存开销相对小，要求维度一致 |
+| Concat | 沿通道维拼接 | 两路通道数之和 | 保留两路特征的独立通道，后续通常需要卷积融合 |
+
+原始 FPN 选择 Add，是一种比较轻量的融合设计。
+
+但要注意：**现在很多 YOLO 模型中的 FPN 路径使用的是 Upsample + Concat，并不是原始论文中的 Upsample + Add。**
+
+### 3.4 PAN：Path Aggregation Network（路径聚合网络）
+
+#### 3.4.1 为什么有了 FPN，还需要 PAN？
+
+FPN 已经完成了从深层到浅层的信息传播：
+
+$
+P_5\rightarrow P_4\rightarrow P_3\rightarrow P_2
+$
+
+它解决了一个问题：
+
+**让浅层高分辨率特征获得更强的语义信息。**
+
+但还存在另一个方向的问题。
+
+浅层特征中有大量细节和定位信息，而深层特征经过多次下采样，低层的精确定位信息需要经过较长的网络路径才能传到高层。
+
+PANet 论文认为，这条路径过长，会增加低层定位信息传播到高层的难度。
+
+因此，PANet 在 FPN 的基础上增加了一条自底向上的路径增强结构（Bottom-up Path Augmentation）。
+
+它的目的可以理解为：
+
+**把浅层中比较准确的定位信息，通过一条更短的路径重新传递到深层特征。**
+
+PANet 最初由 Shu Liu 等人在 2018 年 CVPR 论文《Path Aggregation Network for Instance Segmentation》中提出。
+
+#### 3.4.2 原始 PANet 的底向上路径
+
+先回顾 FPN 的输出：
+
+- P2：$160\times160$
+- P3：$80\times80$
+- P4：$40\times40$
+- P5：$20\times20$
+
+PANet 从 P2 开始：
+
+$
+N_2=P_2
+$
+
+然后对 N2 进行一次步长为 2 的 $3\times3$ 卷积：
+
+$
+Down(N_2):[B,256,80,80]
+$
+
+此时它与 P3 的尺寸相同，可以进行融合：
+
+$
+N_3=Conv_{3\times3}
+\left(
+Down(N_2)+P_3
+\right)
+$
+
+得到：
+
+$
+N_3:[B,256,80,80]
+$
+
+接着继续向深层传播：
+
+$
+N_4=Conv_{3\times3}
+\left(
+Down(N_3)+P_4
+\right)
+$
+
+$
+N_5=Conv_{3\times3}
+\left(
+Down(N_4)+P_5
+\right)
+$
+
+每一步都先下采样，再与 FPN 对应层融合。
+
+整体流程：
+
+~~~mermaid
+flowchart TB
+    P2["P2：256 × 160 × 160"] --> N2["N2 = P2"]
+    N2 --> D3["3 × 3 Conv，Stride = 2"]
+    D3 --> A3["与 P3 逐元素相加"]
+    P3["P3：256 × 80 × 80"] --> A3
+    A3 --> C3["3 × 3 Conv"]
+    C3 --> N3["N3：256 × 80 × 80"]
+
+    N3 --> D4["3 × 3 Conv，Stride = 2"]
+    D4 --> A4["与 P4 逐元素相加"]
+    P4["P4：256 × 40 × 40"] --> A4
+    A4 --> C4["3 × 3 Conv"]
+    C4 --> N4["N4：256 × 40 × 40"]
+
+    N4 --> D5["3 × 3 Conv，Stride = 2"]
+    D5 --> A5["与 P5 逐元素相加"]
+    P5["P5：256 × 20 × 20"] --> A5
+    A5 --> C5["3 × 3 Conv"]
+    C5 --> N5["N5：256 × 20 × 20"]
+~~~
+
+原始 PANet 的这条路径仍然采用 Add，而不是 YOLO 中常见的 Concat。
+
+#### 3.4.3 PAN 为什么能改善信息传递？
+
+可以把两条路径放在一起看：
+
+**FPN：**
+
+$
+P_5\rightarrow P_4\rightarrow P_3\rightarrow P_2
+$
+
+深层语义信息向高分辨率特征传播。
+
+**PAN 的 Bottom-up Path Augmentation：**
+
+$
+N_2\rightarrow N_3\rightarrow N_4\rightarrow N_5
+$
+
+浅层定位信息向低分辨率特征传播。
+
+两条路径互相补充：
+
+| 路径 | 主要传递的信息 | 方向 |
+|---|---|---|
+| FPN Top-down | 深层语义信息 | 低分辨率 → 高分辨率 |
+| PAN Bottom-up | 浅层定位信息 | 高分辨率 → 低分辨率 |
+
+这样，深层特征不再只能依赖 Backbone 的长路径来获得浅层信息，而是可以通过 PAN 的额外路径更直接地融合定位信息。
+
+#### 3.4.4 注意：原始 PANet 不只有这条底向上路径
+
+这里需要特别区分两个概念：
+
+**原始论文中的 PANet 是一套更完整的实例分割框架改进，不只是一个 YOLO Neck。**
+
+论文主要包含：
+
+1. Bottom-up Path Augmentation：底向上路径增强。
+2. Adaptive Feature Pooling：自适应特征池化，让不同层级的特征都能够参与 Proposal 特征提取。
+3. Complementary Branch：为 Mask Prediction 提供互补视角的分支。
+
+其中，YOLO 等检测器中常说的 PAN，主要借鉴和采用的是第一部分的底向上路径聚合思想。
+
+因此：
+
+- 原始 PANet ≠ YOLO 中完整的 PAN Neck。
+- YOLO 中的 PAN Neck 是针对检测器结构简化和改造后的特征融合路径。
+- 不能看到模型中有一个 PAN，就认为它实现了原始 PANet 论文的所有模块。
+
+### 3.5 为什么现在经常把 FPN 和 PAN 组合起来？
+
+FPN 和 PAN 解决的是两个互补的问题：
+
+- FPN：把强语义信息传递给高分辨率特征。
+- PAN：把高分辨率特征中的定位信息重新传递给深层特征。
+
+因此，很多检测器会采用：
+
+$
+\boxed{
+Backbone\rightarrow FPN\rightarrow PAN\rightarrow Head
+}
+$
+
+先进行自顶向下融合，再进行自底向上融合。
+
+整体结构：
+
+~~~mermaid
+flowchart TB
+    IMG["Input Image"] --> BB["Backbone"]
+    BB --> B3["B3：Stride 8"]
+    BB --> B4["B4：Stride 16"]
+    BB --> B5["B5：Stride 32"]
+
+    B5 --> U4["Upsample × 2"]
+    U4 --> F4["Concat + Feature Block"]
+    B4 --> F4
+    F4 --> T4["Top-down P4"]
+
+    T4 --> U3["Upsample × 2"]
+    U3 --> F3["Concat + Feature Block"]
+    B3 --> F3
+    F3 --> T3["Top-down P3"]
+
+    T3 --> D4["Downsample × 2"]
+    D4 --> G4["Concat + Feature Block"]
+    T4 --> G4
+    G4 --> O4["Bottom-up P4"]
+
+    O4 --> D5["Downsample × 2"]
+    D5 --> G5["Concat + Feature Block"]
+    B5 --> G5
+    G5 --> O5["Bottom-up P5"]
+
+    T3 --> H["Detect Head"]
+    O4 --> H
+    O5 --> H
+    H --> OUT["P3 / P4 / P5 多尺度预测"]
+~~~
+
+这里画的是 YOLO 常见的 FPN + PAN Neck 结构示意图。
+
+注意图中使用了 Concat + Feature Block，这是为了对应 YOLO 的实现；它与原始 FPN、PANet 的逐元素相加设计并不完全相同。
+
+### 3.6 以 YOLO11 为例，逐层追踪 FPN + PAN 的特征维度
+
+前面介绍的是原始 FPN 和 PANet 的结构。现在看实际检测模型如何使用这套思想。
+
+以官方 YOLO11n 配置为例，输入：
+
+$
+X:[B,3,640,640]
+$
+
+YOLO11 Backbone 的关键输出为：
+
+| 来源 | 特征层 | Shape |
+|---|---|---|
+| Backbone Layer 4 | B3 | $[B,128,80,80]$ |
+| Backbone Layer 6 | B4 | $[B,128,40,40]$ |
+| Backbone Layer 10 | B5 | $[B,256,20,20]$ |
+
+这里使用的是 YOLO11n 的宽度缩放配置，所以通道数是 n 模型实际构建后的通道数。YOLO11s/m/l/x 会根据 YAML 中的 width、depth 和 max_channels 进行缩放，不能直接照搬这组通道数。
+
+下面沿着 YOLO11 的 YAML Head 顺序走一遍。
+
+#### 3.6.1 FPN：自顶向下融合
+
+**第一步：B5 上采样，与 B4 拼接**
+
+B5：
+
+$
+[B,256,20,20]
+$
+
+Nearest Neighbor Upsample × 2：
+
+$
+[B,256,40,40]
+$
+
+B4：
+
+$
+[B,128,40,40]
+$
+
+沿通道维度拼接：
+
+$
+Concat:
+[B,256+128,40,40]
+$
+
+得到：
+
+$
+[B,384,40,40]
+$
+
+再通过 C3k2 模块融合：
+
+$
+T_4:[B,128,40,40]
+$
+
+**第二步：T4 上采样，与 B3 拼接**
+
+T4：
+
+$
+[B,128,40,40]
+$
+
+上采样：
+
+$
+[B,128,80,80]
+$
+
+B3：
+
+$
+[B,128,80,80]
+$
+
+拼接：
+
+$
+[B,128+128,80,80]
+$
+
+得到：
+
+$
+[B,256,80,80]
+$
+
+再通过 C3k2：
+
+$
+T_3:[B,64,80,80]
+$
+
+至此，自顶向下的 FPN 路径完成。
+
+#### 3.6.2 PAN：自底向上融合
+
+现在从 T3 开始，向深层传播。
+
+**第三步：T3 下采样，与 T4 拼接**
+
+T3：
+
+$
+[B,64,80,80]
+$
+
+经过 $3\times3$、Stride=2 的 Conv：
+
+$
+[B,64,40,40]
+$
+
+与 T4 拼接：
+
+$
+[B,64+128,40,40]
+$
+
+得到：
+
+$
+[B,192,40,40]
+$
+
+再经过 C3k2：
+
+$
+N_4:[B,128,40,40]
+$
+
+**第四步：N4 下采样，与 Backbone 的 B5 拼接**
+
+N4：
+
+$
+[B,128,40,40]
+$
+
+经过 Stride=2 Conv：
+
+$
+[B,128,20,20]
+$
+
+与原始 Backbone B5 拼接：
+
+$
+[B,128+256,20,20]
+$
+
+得到：
+
+$
+[B,384,20,20]
+$
+
+经过 C3k2：
+
+$
+N_5:[B,256,20,20]
+$
+
+#### 3.6.3 最终送入 Detect Head 的特征
+
+YOLO11n 的三个输出为：
+
+| Detect 输入 | Shape | Stride | 主要用途 |
+|---|---|---:|---|
+| T3 | $[B,64,80,80]$ | 8 | 小目标 |
+| N4 | $[B,128,40,40]$ | 16 | 中等目标 |
+| N5 | $[B,256,20,20]$ | 32 | 大目标 |
+
+因此，整个 Neck 的关键数据流可以总结为：
+
+~~~mermaid
+flowchart TB
+    B5["Backbone B5<br/>256 × 20 × 20"]
+    B4["Backbone B4<br/>128 × 40 × 40"]
+    B3["Backbone B3<br/>128 × 80 × 80"]
+
+    B5 --> U4["Upsample"]
+    U4 --> C4["Concat：384 × 40 × 40"]
+    B4 --> C4
+    C4 --> T4["C3k2<br/>T4：128 × 40 × 40"]
+
+    T4 --> U3["Upsample"]
+    U3 --> C3["Concat：256 × 80 × 80"]
+    B3 --> C3
+    C3 --> T3["C3k2<br/>T3：64 × 80 × 80"]
+
+    T3 --> D4["Stride 2 Conv"]
+    D4 --> P4C["Concat：192 × 40 × 40"]
+    T4 --> P4C
+    P4C --> N4["C3k2<br/>N4：128 × 40 × 40"]
+
+    N4 --> D5["Stride 2 Conv"]
+    D5 --> P5C["Concat：384 × 20 × 20"]
+    B5 --> P5C
+    P5C --> N5["C3k2<br/>N5：256 × 20 × 20"]
+
+    T3 --> DET["Detect"]
+    N4 --> DET
+    N5 --> DET
+~~~
+
+这就是 YOLO11n 中 FPN + PAN 的主要特征融合路径。
+
+注意：这里的 B3、B4、B5 是为了便于讲解而采用的符号，实际 YAML 中通过层索引引用 Backbone 的对应输出；T3、T4、N4、N5 是本文为了追踪特征流而使用的记号，并非 YAML 中真实的变量名。
+
+### 3.7 原始 FPN、原始 PANet 与 YOLO 中的 FPN + PAN 有什么区别？
+
+这三个概念很容易混在一起。
+
+| 对比项 | 原始 FPN | 原始 PANet | YOLO 常见 FPN + PAN Neck |
+|---|---|---|---|
+| 代表论文 | CVPR 2017 | CVPR 2018 | 不对应单独一篇同名论文 |
+| 核心设计 | Top-down + Lateral | FPN + Bottom-up Path Augmentation 等 | Top-down + Bottom-up |
+| 信息流 | 深层 → 浅层 | 深层语义与浅层定位双向增强 | 深层 → 浅层 → 深层 |
+| 主要融合操作 | Add | Bottom-up 路径主要使用 Add | 常用 Concat |
+| 融合后模块 | 1×1、3×3 Conv | 3×3 Conv 等 | C3、C2f、C3k2 等 |
+| 主要目的 | 各尺度获得强语义特征 | 缩短低层定位信息到高层的路径 | 融合多尺度语义和定位信息，供检测头使用 |
+
+这里还要注意：PANet 原始论文不只是增加一条反向路径，还包含 Adaptive Feature Pooling 和用于实例分割的 Complementary Branch。YOLO Neck 通常只借鉴了其中的路径聚合思想。
+
+### 3.8 YOLOv3、YOLOv5、YOLOv8、YOLO11 中的变化
+
+FPN 和 PAN 的思想并不是每一代 YOLO 都完全相同。
+
+以 Ultralytics 的典型检测结构为例：
+
+| 模型 | Neck 结构特点 | 融合模块 |
+|---|---|---|
+| YOLOv3 | 主要使用自顶向下 FPN | Upsample、Concat、卷积 |
+| YOLOv5 | 增加自底向上的 PAN 路径 | C3 |
+| YOLOv8 | 保留 FPN + PAN 路径 | C2f |
+| YOLO11 | 保留 FPN + PAN 路径 | C3k2 |
+
+YOLOv5 的典型 Neck 已经采用了：
+
+1. P5 上采样，与 Backbone P4 拼接。
+2. 再上采样，与 Backbone P3 拼接。
+3. P3 下采样，与中间 P4 特征拼接。
+4. 再下采样，与 Backbone P5 特征拼接。
+
+YOLOv8、YOLO11 的整体路径也类似，但每个融合位置使用的特征处理模块不同。
+
+因此，**FPN + PAN 描述的是特征信息如何在不同尺度之间流动，而 C3、C2f、C3k2 描述的是融合后如何进一步处理特征。** 两者属于不同层面的设计。
+
+可直接查看官方配置：
+
+- [YOLOv5s.yaml](https://github.com/ultralytics/yolov5/blob/master/models/yolov5s.yaml)
+- [YOLOv8.yaml](https://github.com/ultralytics/ultralytics/blob/main/ultralytics/cfg/models/v8/yolov8.yaml)
+- [YOLO11.yaml](https://github.com/ultralytics/ultralytics/blob/main/ultralytics/cfg/models/11/yolo11.yaml)
+
+### 3.9 FPN + PAN 为什么对小目标检测有帮助？它能解决所有小目标问题吗？
+
+结合前面的结构，可以理解它为什么对小目标有帮助。
+
+假设输入图片中有一株很小的植物：
+
+- Backbone 的浅层特征保留了较多叶片边缘和纹理。
+- FPN 将深层语义信息传递到较高分辨率特征。
+- PAN 再将高分辨率特征中的定位信息向较深层传递。
+- Detect Head 可以在不同尺度的特征图上进行预测。
+
+这使得模型不必只依赖最深层、最粗糙的特征来检测小目标。
+
+但是，**FPN + PAN 并不能凭空恢复 Backbone 已经丢失的图像细节。**
+
+例如输入为 $640\times640$：
+
+- P3/8 是 $80\times80$。
+- P4/16 是 $40\times40$。
+- P5/32 是 $20\times20$。
+- 如果增加 P2/4，则是 $160\times160$。
+
+P2 的空间分辨率更高，理论上能够保留更细的空间信息，但它也会带来更大的显存和计算开销。
+
+以相同通道数为例：
+
+$
+\frac{160\times160}{80\times80}=4
+$
+
+P2 的空间位置数量是 P3 的 4 倍。
+
+所以增加 P2 检测头并不一定提升最终 AP，还需要考虑：
+
+- Backbone 是否保留了足够有用的浅层特征。
+- Neck 是否能够有效融合这些特征。
+- 检测头是否具备足够的表达能力。
+- 正负样本分配策略是否适合小目标。
+- 训练数据中小目标的标注质量和数量。
+- 背景纹理是否会造成大量干扰。
+
+对于只有 5–10 px 的植物目标，FPN + PAN 可以帮助融合语义和定位信息，但它不能单独保证每株植物都被检测出来。输入分辨率、下采样倍率、浅层特征质量、标签分配和训练数据都需要一起考虑。
+
+### 3.10 FPN + PAN 是 CNN 中通用且必须的设计吗？
+
+不是。
+
+它是一种非常有效的多尺度特征融合设计，但不是所有视觉模型都必须使用。
+
+不同模型可以采用不同方案：
+
+| 结构 | 核心思路 |
+|---|---|
+| FPN | 自顶向下 + 横向连接 |
+| PAN / PANet 路径增强 | 增加自底向上的特征传播 |
+| BiFPN | 对双向多尺度融合进行重复堆叠，并使用可学习的加权融合 |
+| NAS-FPN | 使用神经架构搜索寻找特征金字塔连接结构 |
+| HRNet | 在网络不同阶段持续保持多分辨率分支，并反复交换信息 |
+| Transformer 多尺度 Encoder | 通过注意力机制在不同尺度之间交互特征 |
+
+例如，原始 DETR 使用 CNN Backbone 输出的单尺度特征，再展平后输入 Transformer Encoder，并没有采用 YOLO 这种典型的 FPN + PAN Neck。
+
+Deformable DETR、RT-DETR 等模型则可以采用多尺度特征输入和不同形式的特征融合机制。
+
+因此，FPN + PAN 不是 CNN 的固定规则，而是一种针对多尺度视觉任务非常成熟的工程设计。
+
+### 3.11 本节小结
+
+可以把这三个结构的关系记成：
+
+- **Backbone**：从图片中提取不同分辨率、不同语义层次的特征。
+- **FPN**：将深层语义信息传递到高分辨率特征。
+- **PAN**：将浅层定位信息通过额外路径传递到深层特征。
+- **Neck**：负责多尺度特征融合，FPN + PAN 是其中一种常见实现。
+- **Head**：接收融合后的 P3、P4、P5 等特征，完成分类和边界框预测。
+
+最重要的是理解信息流：
+
+$
+\boxed{
+FPN:\ Deep\rightarrow Shallow
+}
+$
+
+$
+\boxed{
+PAN:\ Shallow\rightarrow Deep
+}
+$
+
+两者结合，使不同尺度的特征能够同时利用高层语义信息和低层定位信息。
+
+---
+
+## 4. NMS 与匈牙利算法的区别
 
 两个算法都涉及多个候选对象，但解决的问题完全不同。
 
@@ -1242,6 +2182,15 @@ flowchart TD
 ---
 
 ## 参考资料
+
+### FPN + PAN
+
+11. [Lin et al., Feature Pyramid Networks for Object Detection, CVPR 2017](https://openaccess.thecvf.com/content_cvpr_2017/html/Lin_Feature_Pyramid_Networks_for_Object_Detection_CVPR_2017_paper.html)
+12. [Liu et al., Path Aggregation Network for Instance Segmentation, CVPR 2018](https://openaccess.thecvf.com/content_cvpr_2018/html/Liu_Path_Aggregation_Network_for_Instance_Segmentation_CVPR_2018_paper.html)
+13. [Ultralytics：YOLO 架构详解](https://docs.ultralytics.com/zh/guides/yolo-architecture/)
+14. [Ultralytics YOLOv5s 官方配置](https://github.com/ultralytics/yolov5/blob/master/models/yolov5s.yaml)
+15. [Ultralytics YOLOv8 官方配置](https://github.com/ultralytics/ultralytics/blob/main/ultralytics/cfg/models/v8/yolov8.yaml)
+16. [Ultralytics YOLO11 官方配置](https://github.com/ultralytics/ultralytics/blob/main/ultralytics/cfg/models/11/yolo11.yaml)
 
 ### NMS
 
