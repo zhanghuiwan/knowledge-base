@@ -1073,7 +1073,7 @@ $$
 \lambda_{class}=1,\quad
 \lambda_{bbox}=5,\quad
 \lambda_{giou}=2
-$
+$$
 
 这里的三个系数是 **Matching Cost 的权重**，用于决定 Query 与 GT 如何配对，不要与配对完成后真正计算的分类、L1 和 GIoU 训练 Loss 权重混为一谈。原始 DETR 的默认配置中，匹配权重和对应框损失权重的数值有相同之处，但它们属于不同计算环节。
 
