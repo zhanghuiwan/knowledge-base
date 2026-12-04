@@ -1324,75 +1324,168 @@ $$
 
 ### 10.1 Denoising Query 的目的
 
-DEIMv2 训练阶段除了正常的 300 个 Query，还会加入 Denoising Query。
+DEIMv2 的 Denoising Query（DN Query）是一种**只在训练阶段使用的辅助 Query**。
 
-其思路是：
+它不是 Copy-Blend，也不是把植物像素复制到图片里：
 
-1. 从真实标注中取得 GT 类别和 Bounding Box。
-2. 复制多组 GT。
-3. 对部分类别标签加入随机噪声。
-4. 对 Bounding Box 加入随机扰动。
-5. 让模型恢复原始 GT 类别和位置。
+- Mosaic、MixUp、Copy-Blend 会改变训练图片及其标注。
+- Denoising 不修改图片，而是直接使用标注中的 GT 类别和框，复制多组后加入人工噪声。
+- Decoder 的任务是从带噪声的类别提示和参考框中恢复正确的类别与位置。
 
-这样可以让 Decoder 直接学习如何从带噪声的候选恢复正确目标，降低训练早期 Query 学习的难度。
+它的核心目的，是给 Decoder 提供一批已知监督对应关系的训练样本，降低训练初期 Query 与 GT 建立对应关系的难度。
 
-### 10.2 num_denoising=100 并不意味着实际一定只有 100 个 DN Query
+### 10.2 DN Query 的数量为什么不是固定的 100？
 
 基础配置：
 
 ~~~yaml
+num_queries: 300
 num_denoising: 100
 label_noise_ratio: 0.5
 box_noise_scale: 1.0
 ~~~
 
-源码会根据当前 Batch 中 GT 数量最多的图片来确定分组数量。
+num_queries=300 是正常 Query 数量；num_denoising=100 是计算 DN 分组数量的基准参数，并不是最终 DN Query 的固定数量。
 
-设：
-
-- $N_{max}$：当前 Batch 中单张图片最多的 GT 数量。
-- $G$：Denoising Group 数量。
-- $N_{dn}$：实际生成的 Denoising Query 数量。
-
-源码逻辑：
+源码先统计当前 Batch 中每张图片的 GT 数量，并取最大值：
 
 $$
-G=\max\left(1,\left\lfloor\frac{100}{N_{max}}\right\rfloor\right)
+N_{max}=\max_{b\in Batch}N_{GT}^{(b)}
 $$
 
-每组包含正样本和负样本，因此：
+分组数：
 
 $$
-N_{dn}=2N_{max}G
+G=\max\left(1,\left\lfloor\frac{num\_denoising}{N_{max}}\right\rfloor\right)
 $$
 
-例如，一张图片有 6 个 GT：
+每个 Group 包含两份 GT 序列：
+
+- Positive DN：正样本组。
+- Negative DN：负样本组。
+
+所以 DN 序列长度为：
 
 $$
+N_{DN}=2N_{max}G
+$$
+
+例如，假设 Batch Size 为 1，图片中有 6 个 GT：
+
+$$
+N_{max}=6,\qquad
 G=\left\lfloor\frac{100}{6}\right\rfloor=16
 $$
 
-实际 Denoising Query 数量：
-
 $$
-N_{dn}=2\times6\times16=192
+N_{DN}=2\times6\times16=192
 $$
 
-所以 Decoder 总 Query 数量：
+其中：
+
+- Positive DN：$6\times16=96$ 个。
+- Negative DN：$6\times16=96$ 个。
+
+因此，训练时正常 Query 与 DN Query 拼接后的总数为：
 
 $$
 N_{total}=300+192=492
 $$
 
-这就是为什么不能直接把 num_denoising=100 理解为 Decoder 一定额外增加 100 个 Query。
+注意：如果 Batch 中不同图片的 GT 数量不同，代码会把每张图片的 GT 序列填充到当前 Batch 的 $N_{max}$，使 Batch 内 DN Query 的张量长度一致；填充位置使用专门的 Padding 类别 ID 和 Padding Mask。若整个 Batch 没有 GT，源码会直接跳过 DN Query 构造。
 
-### 10.3 Label Noise：类别标签扰动
+### 10.3 DN Query 的 256 维从哪里来？——可学习的类别 Embedding 表
 
-源码中实际随机替换标签的概率为：
+这是理解 DN Query 最关键的地方。
+
+Normal Query 的 256 维来自 Encoder 的图像特征：
 
 $$
-p=label\_noise\_ratio\times0.5
+Q_{normal}:[B,300,256]
 $$
+
+DN Query 的 256 维则**不是来自 Encoder，也不是从 GT 框坐标直接变换而来**，而是来自 DEIMv2 在 Decoder 中单独定义的一张可学习类别 Embedding 表。
+
+官方源码在 DEIMTransformer 初始化时定义：
+
+~~~python
+self.denoising_class_embed = nn.Embedding(
+    num_classes + 1,
+    hidden_dim,
+    padding_idx=num_classes
+)
+init.normal_(self.denoising_class_embed.weight[:-1])
+~~~
+
+以 COCO 80 类、hidden_dim=256 为例：
+
+$$
+E\in\mathbb{R}^{(80+1)\times256}
+$$
+
+也就是一张 $81\times256$ 的参数表：
+
+| 行索引 | 含义 | 是否为真实类别 |
+|---:|---|---|
+| 0 | 类别 ID 0 的 Embedding | 是 |
+| 1 | 类别 ID 1 的 Embedding | 是 |
+| $\vdots$ | $\vdots$ | $\vdots$ |
+| 79 | 类别 ID 79 的 Embedding | 是 |
+| 80 | Padding 专用 Embedding | 否 |
+
+**这张表的来源、初始化和可学习性分别是什么？**
+
+1. **来源：**它由 DEIMv2 的 nn.Embedding 层在模型初始化时创建，是检测器自身的参数，不来自 DINOv3、不来自文本编码器，也不是 COCO 预训练类别名称的语义向量。
+2. **初始化：**源码显式执行 init.normal_(weight[:-1])，对 0～79 这 80 个真实类别的向量做正态分布随机初始化。padding_idx=80 指定最后一行为 Padding；PyTorch 的 Embedding 会将该 Padding 行置零，而源码的 weight[:-1] 初始化也不会覆盖它。
+3. **是否可学习：**是。nn.Embedding 的权重默认 requires_grad=True，源码没有冻结它，也没有在取出 Embedding 后执行 detach。DN 分支的损失可以沿着 Decoder 反向传播到这张表，优化器会更新真实类别对应的 Embedding。Padding 行不参与梯度更新。
+4. **加载已有权重时：**如果从头创建模型，这张表按上述方式随机初始化；如果加载一个已经训练过的 DEIMv2 检测器 Checkpoint，则会从 Checkpoint 恢复对应参数，而不是每次训练迭代重新随机初始化。
+
+可以把它理解成：模型为每个类别维护一个 256 维的可训练向量。它不是具有自然语言语义的“植物类别描述”，而是通过检测训练任务学出来的类别条件特征。
+
+**类别 ID 如何变成 256 维向量？**
+
+假设 GT 类别 ID 为 17，经过 Label Noise 后实际送入 Embedding 的类别 ID 仍为 17：
+
+~~~python
+input_query_class = torch.tensor([[17]])
+dn_content = self.denoising_class_embed(input_query_class)
+~~~
+
+查表过程等价于：
+
+$$
+Q_{DN}=E[17]
+$$
+
+输出：
+
+$$
+Q_{DN}:[1,1,256]
+$$
+
+如果某个标签被扰动为 23，就会改为读取 $E[23]$。所以类别噪声改变的不只是监督标签，也改变了 DN Query 的初始类别条件向量。
+
+源码中变量名叫 input_query_logits / denoising_logits，但此处得到的实际是 **Embedding 特征**，不是分类头输出的 Logits。
+
+### 10.4 Label Noise：类别标签如何扰动？
+
+源码使用：
+
+~~~python
+mask = torch.rand_like(
+    input_query_class, dtype=torch.float
+) < (label_noise_ratio * 0.5)
+
+new_label = torch.randint_like(
+    mask, 0, num_classes, dtype=input_query_class.dtype
+)
+
+input_query_class = torch.where(
+    mask & pad_gt_mask,
+    new_label,
+    input_query_class
+)
+~~~
 
 默认：
 
@@ -1400,43 +1493,232 @@ $$
 p=0.5\times0.5=0.25
 $$
 
-也就是每个有效 Denoising 标签有 25% 的概率被随机替换为其他类别。
+也就是每个有效 DN 标签有 25% 的概率被抽中并替换为一个随机类别 ID。随机抽到的类别有可能恰好与原类别相同，因此严格来说这是“以 25% 的概率执行随机重采样”，不保证 25% 的标签一定发生类别变化。
 
-### 10.4 Box Noise：Bounding Box 扰动
+Padding 位置由 pad_gt_mask 排除，不会被当作真实 GT 进行标签扰动。
 
-先把 GT 从 $cxcywh$ 转换成 $xyxy$，然后根据原始宽高生成扰动幅度。
+### 10.5 Box Noise：Bounding Box 如何扰动？
 
-随机扰动后：
+GT 框最初使用归一化的：
 
-1. 对坐标进行裁剪，保证仍在图片范围内。
-2. 转换回 $cxcywh$。
-3. 使用 inverse sigmoid 转换到未激活空间。
-4. 作为 Denoising Query 的参考框输入。
+$$
+(cx,cy,w,h)
+$$
 
-正样本和负样本组的扰动幅度不同，负样本组会采用更强的扰动。
+源码先将它转换成：
 
-### 10.5 Attention Mask：不同 Query 之间如何隔离？
+$$
+(x_1,y_1,x_2,y_2)
+$$
 
-训练时 Decoder 的 Self-Attention 需要使用 Attention Mask。
+然后按照 GT 的宽、高构造扰动幅度：
 
-它主要实现两种限制：
+$$
+diff=
+\left[
+\frac{w}{2},
+\frac{h}{2},
+\frac{w}{2},
+\frac{h}{2}
+\right]\times box\_noise\_scale
+$$
 
-- 正常 Matching Query 不能看到 Denoising Query。
-- 不同 Denoising Group 之间不能互相看到。
+四条边分别乘以随机符号和随机幅度，再加到原始框上。
 
-这样可以避免正常 Query 直接读取带噪声的 GT 信息，也避免不同组之间通过注意力相互泄漏答案。
+源码中正负样本的扰动范围不同：
 
-![Denoising Query 的构造与 Attention Mask](./assets/deimv2-denoising.svg)
+- Positive DN：随机幅度在 $[0,1)$ 倍的 diff 范围内。
+- Negative DN：随机幅度在 $[1,2)$ 倍的 diff 范围内。
 
-### 10.6 Denoising Query 与正常 Query 的区别
+所以 Negative DN 的框扰动更强。之后坐标被裁剪到图片范围内，再转换回 cxcywh，最后执行 inverse sigmoid：
 
-| 对比项 | Denoising Query | 正常 Query |
+$$
+R_{DN}^{unact}
+=
+InverseSigmoid(B_{DN}^{noisy})
+$$
+
+得到：
+
+$$
+R_{DN}^{unact}:[B,N_{DN},4]
+$$
+
+**DN Query 的内容特征和参考框是两条独立输入，不会在生成阶段把 256 维 Embedding 与 4 维坐标直接拼接。**
+
+### 10.6 DN Query 的两部分输入，以及与 Normal Query 的拼接
+
+现在可以完整列出两种 Query 的构成：
+
+| 内容 | Normal Query | DN Query |
 |---|---|---|
-| 来源 | GT 复制后加噪声 | Encoder Top-K 候选 |
-| 数量 | 根据 Batch 的最大 GT 数量动态计算 | 固定为模型配置的 Query 数 |
-| 训练用途 | 恢复带噪声的类别和位置 | 通过 Hungarian Matching 匹配 GT |
-| 推理阶段 | 不存在 | 保留 |
-| 是否需要 Hungarian Matching | 不需要，已知原始 GT 对应关系 | 需要 |
+| Query Content | Top-K Encoder Memory | 类别 ID 查可学习 Embedding 表 |
+| Content Shape | $[B,300,256]$ | $[B,N_{DN},256]$ |
+| Reference Box | Top-K Anchor + Encoder Box Head | 加噪声的 GT 框 |
+| Reference Shape | $[B,300,4]$ | $[B,N_{DN},4]$ |
+| 是否来自图像特征 | 是 | 初始 Content 否，进入 Decoder 后通过 Cross-Attention 读取图像特征 |
+
+位置编码在 Decoder 内部由同一个 query_pos_head MLP 根据当前参考框生成：
+
+$$
+Q_{pos}=MLP(R)
+$$
+
+所以 DN Query 的 256 维 Content 来自类别 Embedding；4 维 Reference Box 则通过位置编码 MLP 转换成另一条 256 维的位置特征。
+
+接下来分别沿 Query 维度（第 1 维）拼接 Content 和 Reference Boxes。源码的拼接顺序是 **DN 在前、Normal 在后**：
+
+$$
+Q_{total}
+=
+Concat(Q_{DN},Q_{normal})
+$$
+
+$$
+Q_{total}:[B,N_{DN}+300,256]
+$$
+
+参考框同样拼接：
+
+$$
+R_{total}
+=
+Concat(R_{DN}^{unact},R_{normal}^{unact})
+$$
+
+$$
+R_{total}:[B,N_{DN}+300,4]
+$$
+
+在 6 个 GT 的示例中：
+
+$$
+Q_{total}:[1,492,256]
+$$
+
+$$
+R_{total}:[1,492,4]
+$$
+
+### 10.7 Decoder 到底接收什么？492 个 Query 会不会在 Decoder 内变成 300 个？
+
+不会。**训练时 Decoder 的每一层都处理完整的 492 个 Query；300 个正常 Query 与 192 个 DN Query 的拆分发生在 Decoder 输出之后。**
+
+DEIMv2 调用 Decoder 时，三个最核心的输入是：
+
+| Decoder 参数 | Shape（6 GT 示例） | 含义 |
+|---|---|---|
+| target | $[1,492,256]$ | DN Content + Normal Content |
+| ref_points_unact | $[1,492,4]$ | DN Reference + Normal Reference |
+| memory | $[1,8400,256]$ | Encoder 的多尺度图像特征 |
+
+此外还有：
+
+- spatial_shapes：三个特征尺度的空间尺寸，分别为 $80\times80$、$40\times40$、$20\times20$。
+- attn_mask：训练时的 Query 注意力掩码，示例 Shape 为 $[492,492]$。
+- dn_meta：记录 DN Group 数量、正样本索引和拆分长度。
+- 分类 Head、BBox Distribution Head、Query Position MLP 等预测模块。
+
+六层 Decoder 都接收并更新这 492 个 Query。每层的分类输出和框预测都保留完整 Query 维度：
+
+$$
+Logits:[6,1,492,80]
+$$
+
+$$
+Boxes:[6,1,492,4]
+$$
+
+分布回归中间结果：
+
+$$
+Corners:[6,1,492,132]
+$$
+
+其中 132 是 $4\times33$，不是 Query 数量。
+
+### 10.8 Attention Mask：为什么 DN 和 Normal Query 不能完全自由交互？
+
+如果 Normal Query 可以在 Self-Attention 中读取 DN Query，就可能直接获得 DN 分支携带的 GT 条件信息，影响正常检测 Query 的学习。
+
+因此源码构造的 Attention Mask 主要有两类限制：
+
+1. **Normal Query 不能读取 DN Query。** 在 Attention 矩阵中，Normal Query 对应的行、DN Query 对应的列被屏蔽。
+2. **不同 DN Group 之间不能互相读取。** 每个 Group 只在自己的组内进行重建学习，避免不同组之间传递信息。
+
+同一 DN Group 内的 Positive 和 Negative Query 可以交互。DN Query 并不是完全不能读取 Normal Query；源码的关键限制是阻止 Normal Query 从 DN 区域读取信息，并隔离不同 DN Group。
+
+![DN Query 的构造、Embedding、拼接、Decoder 与输出拆分](./assets/deimv2-denoising.svg)
+
+### 10.9 Decoder 输出之后：492 如何拆成 192 和 300？
+
+现在回答最容易混淆的问题。
+
+Decoder 并不会把 492 个 Query 压缩成 300 个。它输出 492 个 Query 的预测后，DEIMv2 才使用 dn_meta['dn_num_split']=[N_DN,300] 执行 torch.split()。
+
+以 6 个 GT 的例子：
+
+$$
+[6,1,492,80]
+\rightarrow
+\begin{cases}
+[6,1,192,80] & DN\ Output\\
+[6,1,300,80] & Normal\ Output
+\end{cases}
+$$
+
+Bounding Box、分布回归结果和参考框也执行相同拆分。
+
+拆分后两条分支分别计算损失：
+
+**DN 分支：**
+
+- 正样本 DN 的索引和原始 GT 的索引已知。
+- 使用 dn_positive_idx 构造直接对应关系，不需要 Hungarian Matching。
+- Negative DN 不匹配真实目标，作为分类负样本接受监督。
+- DN 分支还会计算各 Decoder 层的辅助损失，以及第一层 Pre 输出的辅助损失。
+
+**Normal 分支：**
+
+- 保留 300 个正常 Query。
+- 通过 Hungarian Matching 与真实 GT 建立一对一匹配。
+- 计算正常检测分支的 MAL、BBox、Local 等损失。
+
+因此，训练输出最终分成两组：
+
+| 分支 | 分类输出 | 框输出 | 监督方式 |
+|---|---|---|---|
+| DN | $[B,192,80]$ | $[B,192,4]$ | 已知正样本对应关系，Negative 作为背景 |
+| Normal | $[B,300,80]$ | $[B,300,4]$ | Hungarian Matching |
+
+### 10.10 推理阶段为什么只有 300 个 Query？
+
+推理时没有 GT，因此不能构造 DN Query，也不会创建 DN Attention Mask。
+
+此时：
+
+$$
+Q_{normal}:[B,300,256]
+$$
+
+$$
+R_{normal}:[B,300,4]
+$$
+
+Decoder 每一层都只处理 300 个 Query，直接得到：
+
+$$
+Logits:[6,B,300,80]
+$$
+
+$$
+Boxes:[6,B,300,4]
+$$
+
+推理时不执行 DN 输出拆分，也不执行 Hungarian Matching。
+
+**因此，492 是训练时的示例 Query 数量，300 才是该模型推理时的正常 Query 数量。**
+
 
 ---
 
