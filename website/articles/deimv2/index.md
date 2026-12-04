@@ -2678,7 +2678,7 @@ $$
 
 对 P5 的 400 个 Token 做 Transformer Encoder，再执行 FPN + PAN。
 
-输出仍然是：
+输出仍然是三个尺度：
 
 - P3：$[1,256,80,80]$
 - P4：$[1,256,40,40]$
@@ -2690,73 +2690,126 @@ $$
 Memory:[1,8400,256]
 $$
 
-**第六步：Anchor Generation + Encoder Prediction**
+**第六步：Anchor Generation 与 Encoder 分类**
+
+每个特征位置生成一个 Anchor：
 
 $$
-enc\_logits:[1,8400,80]
+Anchors:[1,8400,4]
 $$
 
-$$
-enc\_boxes:[1,8400,4]
-$$
-
-**第七步：Top-K Query Selection**
+分类头对所有位置预测类别：
 
 $$
-Q_{normal}:[1,300,256]
+enc\\_logits:[1,8400,80]
 $$
 
-$$
-Ref:[1,300,4]
-$$
+**第七步：Top-K，然后才执行 Encoder Box Head**
 
-**第八步：加入 Denoising Query**
-
-6 个 GT 的例子：
+分类分数 Top-K 选择 300 个位置：
 
 $$
-Q_{dn}=192
-$$
-
-总 Query 数：
-
-$$
-Q=300+192=492
-$$
-
-**第九步：Decoder**
-
-六层 Decoder，隐藏维度256。
-
-每层输出：
-
-- 分类：$[1,492,80]$
-- 分布回归：$[1,492,132]$
-- Bounding Box：$[1,492,4]$
-
-**第十步：拆分 Denoising 与正常 Query**
-
-训练时将前 192 个 Denoising Query 与后 300 个正常 Query 分开。
-
-正常 Query 输出：
-
-$$
-pred\_logits:[1,300,80]
+TopK\\_Memory:[1,300,256]
 $$
 
 $$
-pred\_boxes:[1,300,4]
+TopK\\_Anchors:[1,300,4]
 $$
 
-Denoising 输出：
+只对 Top-K Memory 执行 Encoder Box Head，得到：
 
 $$
-dn\_logits:[1,192,80]
+enc\\_bbox\\_delta:[1,300,4]
+$$
+
+与 Top-K Anchor 在 inverse-sigmoid 空间相加，得到初始参考框：
+
+$$
+R_{normal}:[1,300,4]
+$$
+
+默认 learn_query_content=False，因此：
+
+$$
+Q_{normal}=TopK\\_Memory.detach()
+:[1,300,256]
+$$
+
+**第八步：从 GT 构造 DN Query**
+
+当前图片有 6 个 GT，num_denoising=100：
+
+$$
+G=\lfloor100/6\\rfloor=16
 $$
 
 $$
-dn\_boxes:[1,192,4]
+N_{DN}=2\\times6\\times16=192
 $$
+
+类别 ID 经过随机扰动后，查找可学习的 denoising_class_embed 表：
+
+$$
+E:[81,256]
+$$
+
+$$
+Q_{DN}:[1,192,256]
+$$
+
+GT 框经过位置扰动和 inverse sigmoid：
+
+$$
+R_{DN}^{unact}:[1,192,4]
+$$
+
+**第九步：分别拼接 Query Content 与 Reference Boxes**
+
+$$
+Q_{total}=Concat(Q_{DN},Q_{normal})
+:[1,492,256]
+$$
+
+$$
+R_{total}=Concat(R_{DN},R_{normal})
+:[1,492,4]
+$$
+
+同时构造：
+
+$$
+attn\\_mask:[492,492]
+$$
+
+**第十步：六层 Transformer Decoder**
+
+训练时每一层都处理 492 个 Query。以每层预测为例：
+
+- Query 特征：$[1,492,256]$
+- 分类 Logits：$[1,492,80]$
+- BBox Distribution：$[1,492,132]$
+- 解码后的 Bounding Box：$[1,492,4]$
+
+六层堆叠后，分类输出为 $[6,1,492,80]$，框输出为 $[6,1,492,4]$。
+
+**第十一步：Decoder 输出后拆分 DN 和 Normal**
+
+使用 [192,300] 在 Query 维度拆分：
+
+$$
+DN\\_Logits:[6,1,192,80]
+$$
+
+$$
+Normal\\_Logits:[6,1,300,80]
+$$
+
+框和分布结果也以同样方式拆分。Normal 分支进入 Hungarian Matching；DN 分支通过已知的正样本索引与 GT 对应，不需要 Hungarian Matching。
+
+**第十二步：计算 Loss 并反向传播**
+
+Normal 与 DN 分支分别计算监督损失，再加上 Encoder、Pre 和 Decoder 等辅助损失，最终反向传播更新模型参数。
+
 
 ### 16.2 反向传播从哪里开始？
 
@@ -3095,66 +3148,60 @@ DEIMv2 采用端到端集合预测和一对一训练监督，推理阶段通过 
 
 ## 19. DEIMv2-X 完整 Tensor Shape 汇总
 
-以下是本文最重要的一张表。
-
-输入：
+以下表格以 DEIMv2-X、80 类、640 输入、Batch Size=1，以及当前图片 6 个 GT 为例。注意：训练时存在 DN Query，推理时没有。
 
 $$
 X:[1,3,640,640]
 $$
-
-模型：
-
-DEIMv2-X，80 类，300 个正常 Query。
 
 | 阶段 | 模块 | Tensor Shape | 说明 |
 |---|---|---|---|
 | 1 | Input | $[1,3,640,640]$ | RGB 图片 |
 | 2 | DINOv3 Patch Embedding | $[1,1600,384]$ | 40×40 Patch |
 | 3 | DINOv3 Blocks | 3 × $[1,1600,384]$ | 选取三个中间层 |
-| 4 | Semantic Resize | $[1,384,80,80]$ | P3 |
-|  |  | $[1,384,40,40]$ | P4 |
-|  |  | $[1,384,20,20]$ | P5 |
-| 5 | Spatial Prior | $[1,128,80,80]$ | Detail P3 |
-|  |  | $[1,256,40,40]$ | Detail P4 |
-|  |  | $[1,256,20,20]$ | Detail P5 |
-| 6 | STA Fusion | $[1,256,80,80]$ | P3 |
-|  |  | $[1,256,40,40]$ | P4 |
-|  |  | $[1,256,20,20]$ | P5 |
+| 4 | Semantic Resize | $[1,384,80,80]$ / $[1,384,40,40]$ / $[1,384,20,20]$ | P3 / P4 / P5 |
+| 5 | Spatial Prior | $[1,128,80,80]$ / $[1,256,40,40]$ / $[1,256,20,20]$ | CNN 细节特征 |
+| 6 | STA Fusion | $[1,256,80,80]$ / $[1,256,40,40]$ / $[1,256,20,20]$ | 三尺度融合 |
 | 7 | HybridEncoder | 三个尺度 Shape 不变 | P5 Transformer + FPN/PAN |
 | 8 | Flatten | $[1,8400,256]$ | 多尺度 Memory |
 | 9 | Anchor Generation | $[1,8400,4]$ | 每个位置一个参考框 |
-| 10 | Encoder Score | $[1,8400,80]$ | 80 类 |
-| 11 | Encoder Box | $[1,8400,4]$ | 框修正量 |
-| 12 | Top-K | $[1,300,256]$ | 正常 Query Content |
-| 13 | Initial Ref | $[1,300,4]$ | 初始参考框 |
-| 14 | Denoising | $[1,192,256]$ | 6 GT 示例 |
-| 15 | Decoder Input | $[1,492,256]$ | DN + 正常 Query |
-| 16 | Decoder Self-Attention | $[1,492,256]$ | Query 交互 |
-| 17 | Deformable Cross-Attention | $[1,492,256]$ | 多尺度采样 |
-| 18 | BBox Distribution Head | $[1,492,132]$ | 4×33 |
-| 19 | Integral | $[1,492,4]$ | 四条边距离 |
-| 20 | Decoder Output | $[1,492,80]$ | 分类 Logits |
-|  |  | $[1,492,4]$ | Bounding Box |
-| 21 | Split DN | $[1,300,80]$ | 正常分类结果 |
-|  |  | $[1,300,4]$ | 正常检测框 |
-| 22 | PostProcessor | Top-300 | 最终检测结果 |
+| 10 | Encoder Classification | $[1,8400,80]$ | 对全部 8400 个位置分类 |
+| 11 | Top-K Indices | $[1,300]$ | 根据每个位置最高类别分数选 300 个 |
+| 12 | Top-K Memory / Anchors | $[1,300,256]$ / $[1,300,4]$ | Gather 选中位置 |
+| 13 | Encoder Box Head | $[1,300,4]$ | **只对 Top-K 的 300 个位置预测框修正量** |
+| 14 | Normal Query / Reference | $[1,300,256]$ / $[1,300,4]$ | 默认 Content 使用 detach 后的 Top-K Memory |
+| 15 | DN Class Embedding Table | $[81,256]$ | 80 个类别 + 1 个 Padding 行 |
+| 16 | DN Content / Reference | $[1,192,256]$ / $[1,192,4]$ | 6 GT、16 Groups、正负各 96 个 |
+| 17 | Decoder Input（训练） | $[1,492,256]$ + $[1,492,4]$ | DN 在前，Normal 在后 |
+| 18 | Decoder Memory | $[1,8400,256]$ | 图像特征，供 Cross-Attention 读取 |
+| 19 | Decoder Output（训练） | $[6,1,492,80]$ / $[6,1,492,4]$ | 六层分类与框预测 |
+| 20 | BBox Distribution | $[6,1,492,132]$ | 每个 Query 的 4×33 分布 Logits |
+| 21 | Split DN / Normal | $[6,1,192,80]$ + $[6,1,300,80]$ | 在 Decoder 输出后拆分 |
+| 22 | Normal Prediction | $[1,300,80]$ / $[1,300,4]$ | 正常检测分支最终输出 |
+| 23 | DN Prediction | $[6,1,192,80]$ / $[6,1,192,4]$ | 训练辅助分支，计算 DN Loss |
 
-如果是纯推理阶段，没有 Denoising Query：
-
-$$
-Q=300
-$$
-
-因此 Decoder 输入变为：
+推理阶段没有 GT，因此没有 DN Embedding 查表、DN Reference 和 DN Attention Mask：
 
 $$
-[1,300,256]
+Q_{inference}=300
 $$
 
-这就是训练与推理在 Query 维度上的一个重要区别。
+Decoder 输入：
 
----
+$$
+target:[1,300,256]
+$$
+
+$$
+ref\\_points:[1,300,4]
+$$
+
+$$
+memory:[1,8400,256]
+$$
+
+推理时不需要 Split DN，Decoder 直接输出 300 个正常 Query 的分类和框预测，再交给 PostProcessor。
+
 
 ## 20. 实验结果：DEIMv2 的性能到底如何？
 
