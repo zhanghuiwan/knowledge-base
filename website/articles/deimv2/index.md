@@ -1789,7 +1789,7 @@ Decoder 内部根据参考框生成位置特征：
 
 $
 R:[B,Q,4]
-\xrightarrow{query\\_pos\\_head}
+\xrightarrow{query\_pos\_head}
 Q_{pos}:[B,Q,256]
 $
 
@@ -2025,7 +2025,7 @@ $$
 DEIMv2 使用参考框生成 Query Position Embedding：
 
 $$
-Q_{pos}^{(i)}=MLP_{query\\_pos}(R_i)
+Q_{pos}^{(i)}=MLP_{query\_pos}(R_i)
 $$
 
 其中 $R_i$ 是第 $i$ 层 Decoder 使用的参考框。
@@ -2701,7 +2701,7 @@ $$
 分类头对所有位置预测类别：
 
 $$
-enc\\_logits:[1,8400,80]
+enc\_logits:[1,8400,80]
 $$
 
 **第七步：Top-K，然后才执行 Encoder Box Head**
@@ -2709,17 +2709,17 @@ $$
 分类分数 Top-K 选择 300 个位置：
 
 $$
-TopK\\_Memory:[1,300,256]
+TopK\_Memory:[1,300,256]
 $$
 
 $$
-TopK\\_Anchors:[1,300,4]
+TopK\_Anchors:[1,300,4]
 $$
 
 只对 Top-K Memory 执行 Encoder Box Head，得到：
 
 $$
-enc\\_bbox\\_delta:[1,300,4]
+enc\_bbox\_delta:[1,300,4]
 $$
 
 与 Top-K Anchor 在 inverse-sigmoid 空间相加，得到初始参考框：
@@ -2731,7 +2731,7 @@ $$
 默认 learn_query_content=False，因此：
 
 $$
-Q_{normal}=TopK\\_Memory.detach()
+Q_{normal}=TopK\_Memory.detach()
 :[1,300,256]
 $$
 
@@ -2740,11 +2740,11 @@ $$
 当前图片有 6 个 GT，num_denoising=100：
 
 $$
-G=\lfloor100/6\\rfloor=16
+G=\lfloor100/6\rfloor=16
 $$
 
 $$
-N_{DN}=2\\times6\\times16=192
+N_{DN}=2\times6\times16=192
 $$
 
 类别 ID 经过随机扰动后，查找可学习的 denoising_class_embed 表：
@@ -2778,7 +2778,7 @@ $$
 同时构造：
 
 $$
-attn\\_mask:[492,492]
+attn\_mask:[492,492]
 $$
 
 **第十步：六层 Transformer Decoder**
@@ -2797,11 +2797,11 @@ $$
 使用 [192,300] 在 Query 维度拆分：
 
 $$
-DN\\_Logits:[6,1,192,80]
+DN\_Logits:[6,1,192,80]
 $$
 
 $$
-Normal\\_Logits:[6,1,300,80]
+Normal\_Logits:[6,1,300,80]
 $$
 
 框和分布结果也以同样方式拆分。Normal 分支进入 Hungarian Matching；DN 分支通过已知的正样本索引与 GT 对应，不需要 Hungarian Matching。
@@ -3193,7 +3193,7 @@ target:[1,300,256]
 $$
 
 $$
-ref\\_points:[1,300,4]
+ref\_points:[1,300,4]
 $$
 
 $$
