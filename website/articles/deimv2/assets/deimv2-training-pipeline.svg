@@ -1,13 +1,57 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1100" viewBox="0 0 1500 1100" role="img" aria-labelledby="title desc">
-<title id="title">DEIMv2 training pipeline</title><desc id="desc">Data augmentation, forward pass, matching, losses, backpropagation, AdamW and EMA.</desc>
-<defs><marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker><style>
-text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}.h{font-size:32px;font-weight:700}.t{font-size:21px;font-weight:650}.s{font-size:17px;fill:#475569}.tiny{font-size:15px;fill:#64748b}.box{stroke-width:2.3;rx:16}.line{stroke:#64748b;stroke-width:2.8;fill:none;marker-end:url(#a)}
-</style></defs><rect width="1500" height="1100" fill="#fbfcfe"/><text x="750" y="55" text-anchor="middle" class="h">DEIMv2 Training Pipeline</text>
-<rect x="510" y="110" width="480" height="80" class="box" fill="#eef2f7" stroke="#64748b"/><text x="750" y="160" text-anchor="middle" class="t">COCO Images + GT Annotations</text>
-<path d="M750 190 V230" class="line"/><rect x="390" y="240" width="720" height="105" class="box" fill="#fff4e5" stroke="#c28b3c"/><text x="750" y="282" text-anchor="middle" class="t">Data Augmentation</text><text x="750" y="319" text-anchor="middle" class="s">Mosaic · MixUp · Copy-Blend · Resize · Normalize</text>
-<path d="M750 345 V390" class="line"/><rect x="390" y="400" width="720" height="105" class="box" fill="#e8f1fb" stroke="#4f83b7"/><text x="750" y="442" text-anchor="middle" class="t">Model Forward</text><text x="750" y="479" text-anchor="middle" class="s">Backbone → Encoder → Query Selection → Decoder</text>
-<path d="M750 505 V550" class="line"/><rect x="390" y="560" width="720" height="105" class="box" fill="#f5effb" stroke="#9274b8"/><text x="750" y="602" text-anchor="middle" class="t">Hungarian Matching + Denoising Targets</text><text x="750" y="639" text-anchor="middle" class="s">One-to-One assignment · DN known correspondence</text>
-<path d="M750 665 V710" class="line"/><rect x="390" y="720" width="720" height="105" class="box" fill="#e9f5f0" stroke="#438b72"/><text x="750" y="762" text-anchor="middle" class="t">Loss Computation</text><text x="750" y="799" text-anchor="middle" class="s">MAL · L1 · GIoU · FGL · DDF · Auxiliary Losses</text>
-<path d="M750 825 V870" class="line"/><rect x="390" y="880" width="720" height="105" class="box" fill="#e8f1fb" stroke="#4f83b7"/><text x="750" y="922" text-anchor="middle" class="t">Backward + AdamW</text><text x="750" y="959" text-anchor="middle" class="s">Gradient Clip · Optimizer Step · EMA Update</text>
-<path d="M1110 930 H1290 V440 H1110" class="line"/><text x="1310" y="685" class="tiny" transform="rotate(-90 1310 685)" text-anchor="middle">Next Iteration</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1420" viewBox="0 0 1600 1420" role="img" aria-labelledby="title desc">
+<title id="title">DEIMv2 training pipeline with separate normal and denoising supervision</title>
+<desc id="desc">Training augments images, computes normal and denoising queries, concatenates them for the decoder, splits decoder outputs, applies Hungarian matching only to normal queries and direct known-index supervision to denoising queries.</desc>
+<defs>
+<marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker>
+<style>
+text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
+.h{font-size:32px;font-weight:700}.t{font-size:22px;font-weight:650}.s{font-size:18px;fill:#475569}.tiny{font-size:15px;fill:#64748b}
+.box{stroke-width:2.3;rx:16}.line{stroke:#64748b;stroke-width:2.8;fill:none;marker-end:url(#a)}.dash{stroke:#9274b8;stroke-width:2.5;stroke-dasharray:9 7;fill:none;marker-end:url(#a)}
+</style>
+</defs>
+<rect width="1600" height="1420" fill="#fbfcfe"/>
+<text x="800" y="55" text-anchor="middle" class="h">DEIMv2 Training Pipeline：Normal 与 DN 两条监督路径</text>
+<rect x="500" y="105" width="600" height="85" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="800" y="158" text-anchor="middle" class="t">Training Images + GT Annotations</text>
+<path d="M800 190 V230" class="line"/>
+<rect x="350" y="240" width="900" height="100" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="800" y="282" text-anchor="middle" class="t">Data Augmentation</text>
+<text x="800" y="315" text-anchor="middle" class="s">Mosaic · MixUp · Copy-Blend · Resize · Normalize</text>
+<path d="M800 340 V385" class="line"/>
+<rect x="350" y="395" width="900" height="100" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="800" y="438" text-anchor="middle" class="t">Backbone + STA + Encoder</text>
+<text x="800" y="472" text-anchor="middle" class="s">Multi-scale Memory [B,8400,256]</text>
+
+<path d="M800 495 V535 H425 V575" class="line"/>
+<path d="M800 535 H1175 V575" class="dash"/>
+<rect x="100" y="585" width="650" height="125" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="425" y="630" text-anchor="middle" class="t">Normal Query Selection</text>
+<text x="425" y="672" text-anchor="middle" class="s">Top-K 300 · Content + Encoder reference boxes</text>
+<rect x="850" y="585" width="650" height="125" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="1175" y="630" text-anchor="middle" class="t">DN Query Construction</text>
+<text x="1175" y="672" text-anchor="middle" class="s">Noisy GT labels → trainable Embedding · noisy GT boxes</text>
+
+<path d="M425 710 V755 H800 V790" class="line"/>
+<path d="M1175 710 V755 H800 V790" class="dash"/>
+<rect x="350" y="800" width="900" height="115" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="800" y="845" text-anchor="middle" class="t">Concat Content + References</text>
+<text x="800" y="885" text-anchor="middle" class="s">Training example: 300 Normal + 192 DN = 492 Queries</text>
+<path d="M800 915 V955" class="line"/>
+<rect x="350" y="965" width="900" height="105" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="800" y="1008" text-anchor="middle" class="t">6-layer Transformer Decoder</text>
+<text x="800" y="1042" text-anchor="middle" class="s">All 492 queries pass through every decoder layer</text>
+<path d="M800 1070 V1110" class="line"/>
+<rect x="350" y="1120" width="900" height="90" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="800" y="1157" text-anchor="middle" class="t">Split Decoder Outputs after the Decoder</text>
+<text x="800" y="1187" text-anchor="middle" class="s">DN 192 · Normal 300</text>
+
+<path d="M800 1210 V1240 H425 V1270" class="line"/>
+<path d="M800 1240 H1175 V1270" class="dash"/>
+<rect x="100" y="1280" width="650" height="100" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="425" y="1320" text-anchor="middle" class="t">Normal Detection Loss</text>
+<text x="425" y="1353" text-anchor="middle" class="s">Hungarian Matching → MAL / Box / FGL / DDF</text>
+<rect x="850" y="1280" width="650" height="100" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="1175" y="1320" text-anchor="middle" class="t">Denoising Loss</text>
+<text x="1175" y="1353" text-anchor="middle" class="s">Known positive GT indices · Negative DN as background</text>
+<text x="800" y="1405" text-anchor="middle" class="tiny">Both branches contribute to total loss → Backpropagation → AdamW → EMA</text>
 </svg>
