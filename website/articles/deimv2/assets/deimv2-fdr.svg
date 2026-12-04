@@ -39,11 +39,10 @@ text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
 <rect x="1260" y="650" width="270" height="115" class="box" fill="#e9f5f0" stroke="#438b72"/>
 <text x="1395" y="693" text-anchor="middle" class="t">Current Box</text><text x="1395" y="730" text-anchor="middle" class="s">Bᵢ [B,Q,4]</text>
 
-<path d="M1060 260 V320 H1405 V620" class="dash"/>
 <rect x="70" y="875" width="650" height="115" class="box" fill="#f5effb" stroke="#9274b8"/>
 <text x="395" y="918" text-anchor="middle" class="t">Next Layer: Distribution Residual</text>
 <text x="395" y="955" text-anchor="middle" class="s">Pass accumulated logits Cᵢ as Cᵢ₋₁ for the next layer</text>
-<path d="M1060 260 V820 H395 V875" class="dash"/>
+<path d="M1060 260 V300 H1560 V820 H395 V875" class="dash"/>
 
 <rect x="880" y="875" width="650" height="115" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
 <text x="1205" y="918" text-anchor="middle" class="t">Next Layer: Attention Reference</text>
