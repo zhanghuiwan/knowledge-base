@@ -1437,7 +1437,7 @@ $$
 
 1. **来源：**它由 DEIMv2 的 nn.Embedding 层在模型初始化时创建，是检测器自身的参数，不来自 DINOv3、不来自文本编码器，也不是 COCO 预训练类别名称的语义向量。
 2. **初始化：**源码显式执行 init.normal_(weight[:-1])，对 0～79 这 80 个真实类别的向量做正态分布随机初始化。padding_idx=80 指定最后一行为 Padding；PyTorch 的 Embedding 会将该 Padding 行置零，而源码的 weight[:-1] 初始化也不会覆盖它。
-3. **是否可学习：**是。nn.Embedding 的权重默认 requires_grad=True，源码没有冻结它，也没有在取出 Embedding 后执行 detach。DN 分支的损失可以沿着 Decoder 反向传播到这张表，优化器会更新真实类别对应的 Embedding。Padding 行不参与梯度更新。
+3. **是否可学习：**是。nn.Embedding 的权重默认 requires_grad=True，源码没有冻结它，也没有在取出 Embedding 后执行 detach。DN 分支的损失可以沿着 Decoder 反向传播到这张表。在 DEIMv2-X 配置中，优化器参数分组会把未被显式正则分组匹配的 requires_grad 参数补入默认参数组，因此这张表也会交给 AdamW 更新。Padding 行不参与梯度更新。
 4. **加载已有权重时：**如果从头创建模型，这张表按上述方式随机初始化；如果加载一个已经训练过的 DEIMv2 检测器 Checkpoint，则会从 Checkpoint 恢复对应参数，而不是每次训练迭代重新随机初始化。
 
 可以把它理解成：模型为每个类别维护一个 256 维的可训练向量。它不是具有自然语言语义的“植物类别描述”，而是通过检测训练任务学出来的类别条件特征。
@@ -3804,3 +3804,4 @@ DEIMv2 当前仓库使用作者自定义的 DEIMv2 License。
 24. [postprocessor.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/postprocessor.py)：Sigmoid、Top-K 和 Bounding Box 坐标还原。
 25. [DEIMv2-X 配置](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/configs/deimv2/deimv2_dinov3_x_coco.yml)。
 26. [DEIMv2 基础配置](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/configs/base/deimv2.yml)。
+27. [yaml_config.py：优化器如何收集所有 requires_grad 参数](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/core/yaml_config.py)。
