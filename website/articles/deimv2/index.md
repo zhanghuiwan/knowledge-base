@@ -3822,11 +3822,11 @@ DEIMv2 当前仓库使用作者自定义的 DEIMv2 License。
 18. [lite_encoder.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/lite_encoder.py)：LiteEncoder 和 GAP_Fusion。
 19. [deim_decoder.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/deim_decoder.py)：DEIMTransformer、Anchor Generation、Top-K Query Selection 和 Decoder。
 20. [dfine_decoder.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/dfine_decoder.py)：Multi-Scale Deformable Attention、Integral 和 LQE。
-20a. [deim_utils.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/deim_utils.py)：RMSNorm、SwiGLUFFN、Gate 和 MLP。
+22. [deim_utils.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/deim_utils.py)：RMSNorm、SwiGLUFFN、Gate 和 MLP。
 21. [deim_criterion.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/deim_criterion.py)：MAL、BBox、FGL、DDF 和辅助损失。
-22. [matcher.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/matcher.py)：Hungarian Matching 与后期匹配成本切换。
-23. [denoising.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/denoising.py)：Denoising Query 构造。
-24. [postprocessor.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/postprocessor.py)：Sigmoid、Top-K 和 Bounding Box 坐标还原。
-25. [DEIMv2-X 配置](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/configs/deimv2/deimv2_dinov3_x_coco.yml)。
-26. [DEIMv2 基础配置](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/configs/base/deimv2.yml)。
-27. [yaml_config.py：优化器如何收集所有 requires_grad 参数](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/core/yaml_config.py)。
+23. [matcher.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/matcher.py)：Hungarian Matching 与后期匹配成本切换。
+24. [denoising.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/denoising.py)：Denoising Query 构造。
+25. [postprocessor.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/postprocessor.py)：Sigmoid、Top-K 和 Bounding Box 坐标还原。
+26. [DEIMv2-X 配置](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/configs/deimv2/deimv2_dinov3_x_coco.yml)。
+27. [DEIMv2 基础配置](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/configs/base/deimv2.yml)。
+28. [yaml_config.py：优化器如何收集所有 requires_grad 参数](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/core/yaml_config.py)。
