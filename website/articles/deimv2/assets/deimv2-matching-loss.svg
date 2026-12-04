@@ -1,18 +1,59 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1080" viewBox="0 0 1500 1080" role="img" aria-labelledby="title desc">
-<title id="title">DEIMv2 matching and loss</title><desc id="desc">Hungarian matching switches from focal, L1 and GIoU costs to class score times IoU power; MAL, box, FGL and DDF losses supervise outputs.</desc>
-<defs><marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker><style>
-text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}.h{font-size:32px;font-weight:700}.t{font-size:22px;font-weight:650}.s{font-size:17px;fill:#475569}.tiny{font-size:15px;fill:#64748b}.box{stroke-width:2.3;rx:16}.line{stroke:#64748b;stroke-width:2.8;fill:none;marker-end:url(#a)}
-</style></defs><rect width="1500" height="1080" fill="#fbfcfe"/><text x="750" y="55" text-anchor="middle" class="h">DEIMv2 Matching 与 Loss</text>
-<rect x="70" y="120" width="420" height="110" class="box" fill="#e8f1fb" stroke="#4f83b7"/><text x="280" y="162" text-anchor="middle" class="t">Predictions + GT</text><text x="280" y="198" text-anchor="middle" class="s">300 Queries · N Ground Truths</text>
-<path d="M490 175 H560" class="line"/><rect x="570" y="120" width="400" height="110" class="box" fill="#fff4e5" stroke="#c28b3c"/><text x="770" y="162" text-anchor="middle" class="t">Hungarian Matcher</text><text x="770" y="198" text-anchor="middle" class="s">No Gradient · One-to-One</text>
-<path d="M970 175 H1040" class="line"/><rect x="1050" y="120" width="380" height="110" class="box" fill="#f5effb" stroke="#9274b8"/><text x="1240" y="162" text-anchor="middle" class="t">Matching Switch</text><text x="1240" y="198" text-anchor="middle" class="s">Early cost → Score × IoU⁴</text>
-<path d="M770 230 V300 H750 V350" class="line"/>
-<rect x="70" y="360" width="310" height="145" class="box" fill="#e9f5f0" stroke="#438b72"/><text x="225" y="405" text-anchor="middle" class="t">MAL</text><text x="225" y="445" text-anchor="middle" class="s">IoU-aware class targets</text><text x="225" y="477" text-anchor="middle" class="tiny">Hard negative weighting</text>
-<rect x="420" y="360" width="310" height="145" class="box" fill="#e8f1fb" stroke="#4f83b7"/><text x="575" y="405" text-anchor="middle" class="t">L1 + GIoU</text><text x="575" y="445" text-anchor="middle" class="s">Box coordinate regression</text><text x="575" y="477" text-anchor="middle" class="tiny">Matched Query boxes</text>
-<rect x="770" y="360" width="310" height="145" class="box" fill="#fff4e5" stroke="#c28b3c"/><text x="925" y="405" text-anchor="middle" class="t">FGL</text><text x="925" y="445" text-anchor="middle" class="s">33-bin edge distributions</text><text x="925" y="477" text-anchor="middle" class="tiny">Fine-grained localization</text>
-<rect x="1120" y="360" width="310" height="145" class="box" fill="#f5effb" stroke="#9274b8"/><text x="1275" y="405" text-anchor="middle" class="t">DDF</text><text x="1275" y="445" text-anchor="middle" class="s">Final layer as Teacher</text><text x="1275" y="477" text-anchor="middle" class="tiny">Intermediate layers as Student</text>
-<path d="M225 505 V590 H750" class="line"/><path d="M575 505 V590 H750" class="line"/><path d="M925 505 V590 H750" class="line"/><path d="M1275 505 V590 H750" class="line"/>
-<rect x="390" y="610" width="720" height="115" class="box" fill="#eef2f7" stroke="#64748b"/><text x="750" y="653" text-anchor="middle" class="t">Weighted Total Loss</text><text x="750" y="692" text-anchor="middle" class="s">1.0 MAL + 5 L1 + 2 GIoU + 0.15 FGL + 1.5 DDF</text>
-<path d="M750 725 V790" class="line"/><rect x="390" y="800" width="720" height="110" class="box" fill="#e9f5f0" stroke="#438b72"/><text x="750" y="843" text-anchor="middle" class="t">Auxiliary Supervision</text><text x="750" y="880" text-anchor="middle" class="s">Decoder / Encoder / Pre / Denoising Outputs</text>
-<text x="750" y="980" text-anchor="middle" class="tiny">Pico / Femto / Atto omit FGL and DDF Local Loss</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1280" viewBox="0 0 1600 1280" role="img" aria-labelledby="title desc">
+<title id="title">DEIMv2 matching and loss with separate normal and denoising branches</title>
+<desc id="desc">Decoder outputs are split into normal and denoising queries. Only normal queries use Hungarian matching; denoising positives use known indices and negatives are background. Their losses are combined.</desc>
+<defs>
+<marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker>
+<style>
+text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
+.h{font-size:32px;font-weight:700}.t{font-size:22px;font-weight:650}.s{font-size:18px;fill:#475569}.tiny{font-size:15px;fill:#64748b}
+.box{stroke-width:2.3;rx:16}.line{stroke:#64748b;stroke-width:2.8;fill:none;marker-end:url(#a)}
+</style>
+</defs>
+<rect width="1600" height="1280" fill="#fbfcfe"/>
+<text x="800" y="55" text-anchor="middle" class="h">DEIMv2 Matching 与 Loss：Normal / DN 分开监督</text>
+<rect x="450" y="110" width="700" height="95" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="800" y="150" text-anchor="middle" class="t">Decoder Outputs + Ground Truth</text>
+<text x="800" y="184" text-anchor="middle" class="s">Split along Query dimension after Decoder</text>
+<path d="M800 205 V250 H400 V285" class="line"/>
+<path d="M800 250 H1200 V285" class="line"/>
+<rect x="80" y="295" width="640" height="100" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="400" y="335" text-anchor="middle" class="t">Normal Predictions</text><text x="400" y="370" text-anchor="middle" class="s">300 Queries · [B,300,C] + [B,300,4]</text>
+<rect x="880" y="295" width="640" height="100" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="1200" y="335" text-anchor="middle" class="t">Denoising Predictions</text><text x="1200" y="370" text-anchor="middle" class="s">N_DN Queries · known positive indices</text>
+
+<path d="M400 395 V440" class="line"/>
+<rect x="80" y="450" width="640" height="130" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="400" y="495" text-anchor="middle" class="t">Hungarian Matcher</text>
+<text x="400" y="530" text-anchor="middle" class="s">One-to-one matching · no gradient</text>
+<text x="400" y="560" text-anchor="middle" class="tiny">Early: 2 class + 5 L1 + 2 GIoU</text>
+
+<path d="M1200 395 V440" class="line"/>
+<rect x="880" y="450" width="640" height="130" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="1200" y="495" text-anchor="middle" class="t">Direct DN Correspondence</text>
+<text x="1200" y="530" text-anchor="middle" class="s">Positive DN indices map directly to repeated GTs</text>
+<text x="1200" y="560" text-anchor="middle" class="tiny">Negative DN queries are classification background</text>
+
+<path d="M400 580 V630" class="line"/>
+<rect x="80" y="640" width="640" height="210" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="400" y="685" text-anchor="middle" class="t">Normal Detection Losses</text>
+<text x="400" y="725" text-anchor="middle" class="s">MAL · L1 · GIoU · FGL · DDF</text>
+<text x="400" y="765" text-anchor="middle" class="tiny">Late matcher: − class_score × IoU⁴</text>
+<text x="400" y="805" text-anchor="middle" class="tiny">Auxiliary Encoder / Pre / Decoder losses</text>
+
+<path d="M1200 580 V630" class="line"/>
+<rect x="880" y="640" width="640" height="210" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="1200" y="685" text-anchor="middle" class="t">Denoising Losses</text>
+<text x="1200" y="725" text-anchor="middle" class="s">MAL · L1 · GIoU · Local losses</text>
+<text x="1200" y="765" text-anchor="middle" class="tiny">Positive DN uses known GT indices; no Hungarian</text>
+<text x="1200" y="805" text-anchor="middle" class="tiny">DN Decoder-layer and Pre-output auxiliary losses</text>
+
+<path d="M400 850 V900 H800 V935" class="line"/>
+<path d="M1200 850 V900 H800 V935" class="line"/>
+<rect x="400" y="945" width="800" height="125" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="800" y="990" text-anchor="middle" class="t">Weighted Total Loss</text>
+<text x="800" y="1030" text-anchor="middle" class="s">Normal Loss + DN Loss + Auxiliary Losses</text>
+<path d="M800 1070 V1120" class="line"/>
+<rect x="400" y="1130" width="800" height="95" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="800" y="1170" text-anchor="middle" class="t">Backward Propagation + Optimizer Update</text>
+<text x="800" y="1203" text-anchor="middle" class="s">Gradients update Backbone, Encoder, Decoder and DN class Embedding</text>
 </svg>
