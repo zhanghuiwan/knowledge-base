@@ -30,8 +30,9 @@ text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
 <rect x="900" y="430" width="620" height="95" class="box" fill="#f5effb" stroke="#9274b8"/>
 <text x="1210" y="470" text-anchor="middle" class="t">Trainable Class Embedding Table</text><text x="1210" y="503" text-anchor="middle" class="s">E [81,256] · 80 normal-init class rows + padding row</text>
 <path d="M1210 525 V570" class="line"/>
+<path d="M1520 315 H1560 V620 H1520" class="dash"/>
 <rect x="900" y="580" width="620" height="95" class="box" fill="#fff4e5" stroke="#c28b3c"/>
-<text x="1210" y="620" text-anchor="middle" class="t">DN Query Content + Reference</text><text x="1210" y="653" text-anchor="middle" class="s">Content [B,N_DN,256] · Ref [B,N_DN,4]</text>
+<text x="1210" y="620" text-anchor="middle" class="t">DN Query Content + Reference</text><text x="1210" y="653" text-anchor="middle" class="s">Embedding Content + noisy GT reference</text>
 
 <path d="M390 525 V715 H800 V745" class="line"/>
 <path d="M1210 675 V715 H800 V745" class="dash"/>
@@ -54,7 +55,7 @@ text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
 <text x="800" y="1275" text-anchor="middle" class="t">Total Loss → Backward → AdamW / EMA</text>
 <text x="800" y="1308" text-anchor="middle" class="s">Gradients update Backbone, Encoder, Decoder and trainable DN Embedding</text>
 
-<path d="M1210 1165 V1190 H1550 V625 H1520" class="grad"/>
+<path d="M1210 1165 V1190 H1550 V477 H1520" class="grad"/>
 <text x="1430" y="900" text-anchor="middle" class="tiny" transform="rotate(-90 1430 900)">DN loss gradient updates class Embedding</text>
 <rect x="80" y="1350" width="1440" height="45" class="box" fill="#fff4e5" stroke="#c28b3c"/>
 <text x="800" y="1380" text-anchor="middle" class="tiny">Non-gradient / stop-gradient operations: Hungarian assignment · Top-K indices · selected Query Content detach · per-layer reference detach · DDF teacher target detach</text>
