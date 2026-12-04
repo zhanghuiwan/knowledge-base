@@ -82,7 +82,7 @@ DEIMv2 不是简单的 DINOv3 + Detection Head，而是由多个部分组成：
 | Spatial Tuning Adapter（STA） | 将 ViT 的单尺度特征转换为检测所需的多尺度特征，并补充局部细节 |
 | HybridEncoder / LiteEncoder | 在尺度内部进行特征交互，并完成跨尺度融合 |
 | DEIM Transformer Decoder | 从候选位置中选择 Query，并逐层细化目标框 |
-| Efficient Decoder | 使用 SwiGLU、RMSNorm、Gateway 和根据初始参考框生成 Query Position Embedding，并在 Decoder 各层复用 |
+| Efficient Decoder | 使用 SwiGLU、RMSNorm 和 Gateway，并将由初始参考框生成的 Query Position Embedding 在各 Decoder 层间复用 |
 | Dense O2O | 通过数据增强增加训练图片中的目标数量，增强一对一监督 |
 | Copy-Blend | 在对象级别增加训练目标，而不是只在整张图像级别做增强 |
 | MAL、FGL、DDF | 改进匹配质量、分类监督和边界框定位监督 |
@@ -2028,7 +2028,7 @@ DEIMv2 的 Query Position Embedding 来自初始参考框：
 
 $$
 R_0:[B,Q,4]
-\xrightarrow{query\\_pos\\_head}
+\xrightarrow{query\_pos\_head}
 Q_{pos}:[B,Q,256]
 $$
 
