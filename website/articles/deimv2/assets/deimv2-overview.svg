@@ -1,26 +1,76 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1570" viewBox="0 0 1500 1570" role="img" aria-labelledby="title desc">
-<title id="title">DEIMv2 overall architecture</title><desc id="desc">DEIMv2 image to detection pipeline, with DINOv3 and STA or HGNetv2, encoder, query selection, denoising queries, decoder and postprocessor.</desc>
-<defs><marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker><style>
-text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}.h{font-size:34px;font-weight:700}.sub{font-size:18px;fill:#64748b}.t{font-size:23px;font-weight:650}.s{font-size:18px;fill:#475569}.tiny{font-size:16px;fill:#64748b}.box{stroke-width:2.5;rx:18}.line{stroke:#64748b;stroke-width:3;fill:none;marker-end:url(#a)}.dash{stroke:#8b7ab8;stroke-width:2.5;stroke-dasharray:9 7;fill:none;marker-end:url(#a)}
-</style></defs><rect width="1500" height="1570" fill="#fbfcfe"/>
-<text x="750" y="58" text-anchor="middle" class="h">DEIMv2：从图片到集合预测</text><text x="750" y="91" text-anchor="middle" class="sub">以 DEIMv2-X、640 × 640 输入为例</text>
-<rect x="500" y="125" width="500" height="85" class="box" fill="#eef2f7" stroke="#64748b"/><text x="750" y="160" text-anchor="middle" class="t">Input Image</text><text x="750" y="190" text-anchor="middle" class="s">[B, 3, 640, 640]</text>
-<path d="M750 210 V250" class="line"/>
-<rect x="170" y="260" width="540" height="130" class="box" fill="#e8f1fb" stroke="#4f83b7"/><text x="440" y="305" text-anchor="middle" class="t">DINOv3 ViT-Small+/16</text><text x="440" y="342" text-anchor="middle" class="s">12 Blocks · 384 Dim · Patch 16</text><text x="440" y="370" text-anchor="middle" class="tiny">Selected intermediate features</text>
-<rect x="790" y="260" width="540" height="130" class="box" fill="#e9f5f0" stroke="#438b72"/><text x="1060" y="305" text-anchor="middle" class="t">HGNetv2 Backbone</text><text x="1060" y="342" text-anchor="middle" class="s">Nano / Pico / Femto / Atto</text><text x="1060" y="370" text-anchor="middle" class="tiny">Lightweight CNN feature hierarchy</text>
-<path d="M440 390 V435" class="line"/><rect x="220" y="440" width="440" height="110" class="box" fill="#f4effb" stroke="#9274b8"/><text x="440" y="483" text-anchor="middle" class="t">STA</text><text x="440" y="518" text-anchor="middle" class="s">Semantic + Spatial Detail Fusion</text>
-<path d="M1060 390 V435" class="line"/><rect x="840" y="440" width="440" height="110" class="box" fill="#f4effb" stroke="#9274b8"/><text x="1060" y="483" text-anchor="middle" class="t">Lite / Hybrid Feature Adapter</text><text x="1060" y="518" text-anchor="middle" class="s">Build 2 or 3 feature scales</text>
-<path d="M440 550 V595 H750 V625" class="line"/><path d="M1060 550 V595 H750 V625" class="line"/>
-<rect x="360" y="635" width="780" height="125" class="box" fill="#e9f5f0" stroke="#438b72"/><text x="750" y="680" text-anchor="middle" class="t">Encoder：HybridEncoder / LiteEncoder</text><text x="750" y="718" text-anchor="middle" class="s">Intra-scale interaction + FPN / PAN cross-scale fusion</text><text x="750" y="744" text-anchor="middle" class="tiny">P3 / P4 / P5 or two-scale features</text>
-<path d="M750 760 V800" class="line"/>
-<rect x="360" y="810" width="780" height="120" class="box" fill="#fff4e5" stroke="#c28b3c"/><text x="750" y="855" text-anchor="middle" class="t">Flatten + Anchor Generation + Encoder Heads</text><text x="750" y="892" text-anchor="middle" class="s">Multi-scale Memory · Class Scores · Box Deltas</text>
-<path d="M750 930 V970" class="line"/>
-<rect x="360" y="980" width="780" height="110" class="box" fill="#fff4e5" stroke="#c28b3c"/><text x="750" y="1022" text-anchor="middle" class="t">Top-K Query Selection</text><text x="750" y="1058" text-anchor="middle" class="s">300 normal queries for DEIMv2-X</text>
-<path d="M750 1090 V1130" class="line"/>
-<rect x="120" y="1140" width="420" height="115" class="box" fill="#f5effb" stroke="#9274b8"/><text x="330" y="1184" text-anchor="middle" class="t">Denoising Queries</text><text x="330" y="1220" text-anchor="middle" class="s">Training only · noisy GT</text>
-<rect x="620" y="1140" width="760" height="115" class="box" fill="#e9f5f0" stroke="#438b72"/><text x="1000" y="1184" text-anchor="middle" class="t">DEIM Transformer Decoder</text><text x="1000" y="1220" text-anchor="middle" class="s">Self-Attention + Multi-Scale Deformable Cross-Attention</text>
-<path d="M750 1090 V1110 H1000 V1140" class="line"/><path d="M540 1197 H620" class="dash"/>
-<path d="M1000 1255 V1300" class="line"/>
-<rect x="360" y="1310" width="780" height="100" class="box" fill="#e8f1fb" stroke="#4f83b7"/><text x="750" y="1352" text-anchor="middle" class="t">Classification + FDR Box Regression</text><text x="750" y="1384" text-anchor="middle" class="s">Scores [B, 300, C] · Boxes [B, 300, 4]</text>
-<path d="M750 1410 V1450" class="line"/><rect x="500" y="1460" width="500" height="75" class="box" fill="#eef2f7" stroke="#64748b"/><text x="750" y="1506" text-anchor="middle" class="t">Top-K PostProcessor · No NMS</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1810" viewBox="0 0 1600 1810" role="img" aria-labelledby="title desc">
+<title id="title">DEIMv2 overall architecture with training and inference query paths</title>
+<desc id="desc">The encoder classifies all spatial positions, top-k selects 300 positions, the box head runs only on selected memory, training adds denoising queries, the decoder processes all training queries and splits outputs afterwards.</desc>
+<defs>
+<marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker>
+<style>
+text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
+.h{font-size:34px;font-weight:700}.t{font-size:22px;font-weight:650}.s{font-size:18px;fill:#475569}.tiny{font-size:15px;fill:#64748b}
+.box{stroke-width:2.4;rx:16}.line{stroke:#64748b;stroke-width:2.8;fill:none;marker-end:url(#a)}.dash{stroke:#9274b8;stroke-width:2.5;stroke-dasharray:9 7;fill:none;marker-end:url(#a)}
+</style>
+</defs>
+<rect width="1600" height="1810" fill="#fbfcfe"/>
+<text x="800" y="55" text-anchor="middle" class="h">DEIMv2：从图片到端到端集合预测</text>
+<text x="800" y="90" text-anchor="middle" class="s">以 DEIMv2-X、640×640、80 类为例；训练与推理的 Query 路径分开标明</text>
+
+<rect x="550" y="125" width="500" height="85" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="800" y="160" text-anchor="middle" class="t">Input Image</text><text x="800" y="190" text-anchor="middle" class="s">[B,3,640,640]</text>
+<path d="M800 210 V250" class="line"/>
+
+<rect x="100" y="260" width="620" height="120" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="410" y="305" text-anchor="middle" class="t">DINOv3 ViT-Small+/16</text><text x="410" y="340" text-anchor="middle" class="s">12 Blocks · 384 Dim · Patch 16</text><text x="410" y="366" text-anchor="middle" class="tiny">Selected intermediate features</text>
+<rect x="880" y="260" width="620" height="120" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="1190" y="305" text-anchor="middle" class="t">HGNetv2 Backbone</text><text x="1190" y="340" text-anchor="middle" class="s">Nano / Pico / Femto / Atto</text><text x="1190" y="366" text-anchor="middle" class="tiny">Lightweight CNN feature hierarchy</text>
+<path d="M800 250 V240 H410 V260" class="line"/>
+<path d="M800 240 H1190 V260" class="line"/>
+
+<path d="M410 380 V420" class="line"/>
+<path d="M1190 380 V420" class="line"/>
+<rect x="100" y="430" width="620" height="105" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="410" y="472" text-anchor="middle" class="t">STA</text><text x="410" y="508" text-anchor="middle" class="s">DINOv3 semantics + CNN spatial detail</text>
+<rect x="880" y="430" width="620" height="105" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="1190" y="472" text-anchor="middle" class="t">Lite / Hybrid Feature Adapter</text><text x="1190" y="508" text-anchor="middle" class="s">Two- or three-scale feature construction</text>
+<path d="M410 535 V580 H800 V610" class="line"/>
+<path d="M1190 535 V580 H800 V610" class="line"/>
+
+<rect x="350" y="620" width="900" height="115" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="800" y="665" text-anchor="middle" class="t">HybridEncoder / LiteEncoder</text>
+<text x="800" y="702" text-anchor="middle" class="s">Intra-scale interaction + cross-scale fusion</text>
+<path d="M800 735 V775" class="line"/>
+<rect x="350" y="785" width="900" height="95" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="800" y="825" text-anchor="middle" class="t">Multi-scale Features → Flatten</text>
+<text x="800" y="858" text-anchor="middle" class="s">P3/P4/P5 → Memory [B,8400,256]</text>
+
+<path d="M800 880 V920" class="line"/>
+<rect x="350" y="930" width="900" height="115" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="800" y="972" text-anchor="middle" class="t">Encoder Classification + Anchor Generation</text>
+<text x="800" y="1010" text-anchor="middle" class="s">Scores [B,8400,80] · Anchors [B,8400,4]</text>
+<path d="M800 1045 V1085" class="line"/>
+<rect x="350" y="1095" width="900" height="120" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="800" y="1138" text-anchor="middle" class="t">Top-K Select 300 Positions</text>
+<text x="800" y="1176" text-anchor="middle" class="s">Gather Memory + Anchors → Encoder Box Head on selected 300 only</text>
+<path d="M800 1215 V1255" class="line"/>
+
+<rect x="100" y="1265" width="650" height="115" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="425" y="1308" text-anchor="middle" class="t">Normal Query</text>
+<text x="425" y="1348" text-anchor="middle" class="s">Content [B,300,256] · Reference [B,300,4]</text>
+<rect x="850" y="1265" width="650" height="115" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="1175" y="1308" text-anchor="middle" class="t">DN Query（Training Only）</text>
+<text x="1175" y="1348" text-anchor="middle" class="s">Learnable class embedding + noisy GT reference</text>
+<path d="M800 1255 V1245 H425 V1265" class="line"/>
+<path d="M800 1245 H1175 V1265" class="dash"/>
+<text x="800" y="1405" text-anchor="middle" class="tiny">Inference: only 300 Normal Queries · Training: concatenate 300 Normal + N_DN</text>
+
+<path d="M425 1380 V1430 H800 V1450" class="line"/>
+<path d="M1175 1380 V1430 H800 V1450" class="dash"/>
+<rect x="350" y="1460" width="900" height="120" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="800" y="1502" text-anchor="middle" class="t">DEIM Transformer Decoder · 6 Layers for X</text>
+<text x="800" y="1540" text-anchor="middle" class="s">Training Q=300+N_DN · Inference Q=300</text>
+<path d="M800 1580 V1620" class="line"/>
+<rect x="350" y="1630" width="900" height="80" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="800" y="1665" text-anchor="middle" class="t">Training: Split DN / Normal after Decoder</text>
+<text x="800" y="1695" text-anchor="middle" class="tiny">Normal → Hungarian Matching · DN → direct known-index supervision</text>
+<path d="M800 1710 V1740" class="line"/>
+<rect x="450" y="1750" width="700" height="50" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="800" y="1784" text-anchor="middle" class="s">Inference output: scores [B,300,C] · boxes [B,300,4] → Top-K PostProcessor · No NMS</text>
 </svg>
