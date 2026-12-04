@@ -1177,92 +1177,146 @@ $$
 
 注意：这里的 Anchor 是每个特征网格位置对应的参考框，不是 YOLO 中每个位置预设多种宽高比的 Anchor Templates。
 
-### 9.3 Encoder 对 8400 个位置进行预测
+### 9.3 Encoder 分类预测、Top-K 与框预测的真实顺序
 
-Encoder Memory：
+这里需要特别区分 **分类头、Top-K 和 Encoder Box Head**。它们不是同时对 8400 个位置都输出完整预测。
 
-$$
-[B,8400,256]
-$$
-
-经过分类头：
+首先，Encoder Memory：
 
 $$
-enc\_score\_head:
-[B,8400,256]
-\rightarrow
-[B,8400,80]
+Memory:[B,8400,256]
 $$
 
-这里的 80 是 COCO 类别数量。
+**第一步：对全部 8400 个位置做分类。**
 
-经过 Bounding Box Head：
+源码先执行：
 
-$$
-enc\_bbox\_head:
-[B,8400,256]
-\rightarrow
-[B,8400,4]
-$$
-
-预测框修正量与 Anchor 相加：
-
-$$
-B_{enc}=enc\_bbox\_head(Memory)+A_{unact}
-$$
-
-所以 Encoder 为 8400 个空间位置都生成了分类和框预测。
-
-### 9.4 Query Selection：如何选出 Top-300？
-
-DEIMv2-X：
-
-$$
-num\_queries=300
-$$
-
-默认 Query Selection 的逻辑是：
-
-1. 对每个位置的 80 个类别分数取最大值。
-2. 在 8400 个位置中选取分数最高的 300 个。
-3. 根据这些位置的索引，从 Memory 中取出对应特征。
-4. 同时取出对应 Anchor 和 Encoder 预测。
+~~~python
+enc_outputs_logits = self.enc_score_head(memory)
+~~~
 
 因此：
 
 $$
-TopK\_Memory:[B,300,256]
+[B,8400,256]
+\xrightarrow{Classification\ Head}
+[B,8400,80]
 $$
 
-$$
-TopK\_Logits:[B,300,80]
-$$
+这里的 80 是 COCO 类别数量。每个空间位置都有 80 个类别 Logits。
+
+**第二步：根据分类分数选择 Top-300。**
+
+默认的 Query Selection 先对每个位置的 80 个类别分数取最大值：
 
 $$
-TopK\_Anchors:[B,300,4]
+s_i=\max_{c\in\{0,\ldots,79\}}z_{i,c}
 $$
 
-得到初始参考框：
+再从 8400 个位置中选出分数最高的 300 个位置：
 
 $$
-Ref_{unact}
+Indices_{topk}:[B,300]
+$$
+
+根据同一组索引，同时从 Memory、分类分数和 Anchor 中 Gather：
+
+| Gather 内容 | Shape |
+|---|---|
+| Top-K Memory | $[B,300,256]$ |
+| Top-K 分类 Logits | $[B,300,80]$（训练时保存） |
+| Top-K Anchors | $[B,300,4]$ |
+
+**第三步：只对选中的 300 个 Memory 执行 Encoder Box Head。**
+
+源码实际顺序：
+
+~~~python
+enc_topk_bbox_unact = (
+    self.enc_bbox_head(enc_topk_memory)
+    + enc_topk_anchors
+)
+~~~
+
+因此：
+
+$$
+[B,300,256]
+\xrightarrow{Encoder\ Box\ Head}
+[B,300,4]
+$$
+
+再与选中的 Anchor（未激活空间）相加：
+
+$$
+B_{enc}^{unact}
 =
-enc\_bbox\_head(TopK\_Memory)
-+
-TopK\_Anchors
+Head_{box}(Memory_{topk})+A_{topk}^{unact}
 $$
 
-默认情况下，Query Content 来自：
+经过 Sigmoid 后得到 300 个初始框：
 
 $$
-Content=TopK\_Memory.detach()
+B_{enc}:[B,300,4]
 $$
 
-这里的 detach 意味着 Decoder 不通过这条 Query Content 路径反向传播到被选中的 Encoder Memory，但 Decoder 的 Cross-Attention 仍然会读取原始 Memory，因此 Backbone 和 Encoder 仍然能从 Cross-Attention 路径获得梯度。
+**重要纠正：官方这条执行路径并没有先为 8400 个位置全部运行 Encoder Box Head。** 8400 个位置都有 Anchor 和分类分数，但 Box Head 只处理 Top-K 选出的 300 个 Memory。因此，不能把 Encoder Box Head 的输出写成 $[B,8400,4]$。
 
-整体流程：
+### 9.4 Query Selection：300 个正常 Query 如何形成？
+
+经过上面的过程，已经得到：
+
+- $Memory_{topk}:[B,300,256]$
+- $B_{enc}^{unact}:[B,300,4]$
+- $Logits_{topk}:[B,300,80]$（训练时用于 Encoder 辅助监督）
+
+DEIMv2-X 的默认配置：
+
+~~~yaml
+num_queries: 300
+learn_query_content: False
+query_select_method: default
+~~~
+
+**Normal Query Content** 默认直接取 Top-K Memory：
+
+$$
+Q_{normal}=Memory_{topk}.detach()
+$$
+
+所以：
+
+$$
+Q_{normal}:[B,300,256]
+$$
+
+这里的 detach 表示这条 Query Content 路径不把梯度传回被 Gather 的 Memory；但 Decoder 的 Cross-Attention 仍会读取原始 Memory，因此 Backbone 和 Encoder 仍能通过 Cross-Attention 等其他路径获得梯度。
+
+**Normal Reference Boxes** 则来自 Top-K Anchor 与 Encoder Box Head 的修正：
+
+$$
+R_{normal}=B_{enc}^{unact}.detach()
+$$
+
+其 Shape：
+
+$$
+R_{normal}:[B,300,4]
+$$
+
+这里的 4 是参考框的 $(c_x,c_y,w,h)$，处于 inverse-sigmoid 未激活空间。
+
+所以正常 Query 不是一个孤立的 256 维向量，而是由两部分共同描述：
+
+| 输入 | Shape | 来源 |
+|---|---|---|
+| Query Content | $[B,300,256]$ | Top-K Encoder Memory |
+| Reference Boxes | $[B,300,4]$ | Top-K Anchor + Encoder Box Head |
+
+训练时，后面还会把 DN Query 拼接在这 300 个正常 Query 前面；推理时则只使用这 300 个正常 Query。
 
 ![Anchor Generation 与 Top-K Query Selection](./assets/deimv2-query-selection.svg)
+
 
 ---
 
