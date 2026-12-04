@@ -46,7 +46,8 @@ text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
 <text x="370" y="855" text-anchor="middle" class="s">300 highest-scoring positions → indices [B, 300]</text>
 
 <path d="M370 880 V925 H370 V955" class="line"/>
-<path d="M800 390 V925 H1230 V955" class="branch"/>
+<path d="M670 830 H800 V925 H1230 V955" class="branch"/>
+<path d="M800 390 V925 H370 V955" class="branch"/>
 <path d="M1230 595 V925 H1230 V955" class="branch"/>
 <rect x="70" y="965" width="600" height="95" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
 <text x="370" y="1005" text-anchor="middle" class="t">Gather Top-K Memory</text>
@@ -64,6 +65,7 @@ text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
 <text x="800" y="1160" text-anchor="middle" class="t">Encoder Box Head</text>
 <text x="800" y="1192" text-anchor="middle" class="s">[B,300,256] → [B,300,4] delta</text>
 <path d="M1230 1060 V1090 H1370 V1110" class="line"/>
+<path d="M980 1170 H1100" class="line"/>
 <rect x="1100" y="1120" width="430" height="100" class="box" fill="#fff4e5" stroke="#c28b3c"/>
 <text x="1315" y="1160" text-anchor="middle" class="t">Add Selected Anchor</text>
 <text x="1315" y="1192" text-anchor="middle" class="s">Anchor + box delta → [B,300,4]</text>
