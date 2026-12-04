@@ -1662,8 +1662,8 @@ $$
 [6,1,492,80]
 \rightarrow
 \begin{cases}
-[6,1,192,80] & DN\ Output\\
-[6,1,300,80] & Normal\ Output
+[6,1,192,80] & \text{DN}\\
+[6,1,300,80] & \text{Normal}
 \end{cases}
 $$
 
