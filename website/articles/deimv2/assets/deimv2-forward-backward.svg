@@ -1,59 +1,61 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1300" viewBox="0 0 1600 1300" role="img" aria-labelledby="title desc">
-<title id="title">DEIMv2 forward and backward propagation including denoising embedding gradients</title>
-<desc id="desc">Normal and DN queries are concatenated for decoder processing, split after decoder, and their separate losses backpropagate. The DN class embedding table is trainable. Hungarian matching is non-differentiable and selected reference paths are detached.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1420" viewBox="0 0 1600 1420" role="img" aria-labelledby="title desc">
+<title id="title">DEIMv2 forward and backward propagation including trainable DN class embeddings</title>
+<desc id="desc">Image features create normal queries while GT annotations create denoising queries using a trainable class embedding table. Both enter the decoder, outputs are split, and normal and DN losses backpropagate to their differentiable parameters.</desc>
 <defs>
 <marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker>
 <marker id="r" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#b45353"/></marker>
 <style>
 text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
-.h{font-size:32px;font-weight:700}.t{font-size:22px;font-weight:650}.s{font-size:18px;fill:#475569}.tiny{font-size:15px;fill:#64748b}
-.box{stroke-width:2.3;rx:16}.line{stroke:#64748b;stroke-width:2.8;fill:none;marker-end:url(#a)}.grad{stroke:#b45353;stroke-width:3;stroke-dasharray:10 7;fill:none;marker-end:url(#r)}
+.h{font-size:32px;font-weight:700}.t{font-size:21px;font-weight:650}.s{font-size:17px;fill:#475569}.tiny{font-size:15px;fill:#64748b}
+.box{stroke-width:2.3;rx:16}.line{stroke:#64748b;stroke-width:2.8;fill:none;marker-end:url(#a)}.grad{stroke:#b45353;stroke-width:3;stroke-dasharray:10 7;fill:none;marker-end:url(#r)}.dash{stroke:#9274b8;stroke-width:2.5;stroke-dasharray:9 7;fill:none;marker-end:url(#a)}
 </style>
 </defs>
-<rect width="1600" height="1300" fill="#fbfcfe"/>
-<text x="800" y="55" text-anchor="middle" class="h">DEIMv2 前向与反向传播：DN Embedding 也会被训练</text>
+<rect width="1600" height="1420" fill="#fbfcfe"/>
+<text x="800" y="55" text-anchor="middle" class="h">DEIMv2 前向与反向传播：DN Embedding 的梯度路径</text>
 
-<rect x="550" y="105" width="500" height="80" class="box" fill="#eef2f7" stroke="#64748b"/>
-<text x="800" y="155" text-anchor="middle" class="t">Input Image + GT</text>
-<path d="M800 185 V230" class="line"/>
-<rect x="550" y="240" width="500" height="90" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
-<text x="800" y="278" text-anchor="middle" class="t">Backbone + STA + Encoder</text>
-<text x="800" y="310" text-anchor="middle" class="s">Memory [B,8400,256]</text>
+<rect x="500" y="105" width="600" height="80" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="800" y="155" text-anchor="middle" class="t">Input Image + GT Annotations</text>
+<path d="M800 185 V230 H390 V265" class="line"/>
+<path d="M800 230 H1210 V265" class="dash"/>
+<rect x="80" y="275" width="620" height="95" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="390" y="315" text-anchor="middle" class="t">Image Path</text><text x="390" y="348" text-anchor="middle" class="s">Backbone + STA + Encoder → Memory</text>
+<rect x="900" y="275" width="620" height="95" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="1210" y="315" text-anchor="middle" class="t">GT Annotation Path</text><text x="1210" y="348" text-anchor="middle" class="s">Noisy class IDs + noisy GT boxes</text>
 
-<path d="M800 330 V375 H390 V410" class="line"/>
-<path d="M800 375 H1210 V410" class="line"/>
-<rect x="80" y="420" width="620" height="105" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
-<text x="390" y="462" text-anchor="middle" class="t">Normal Query</text><text x="390" y="497" text-anchor="middle" class="s">Top-K Memory + selected reference boxes</text>
-<rect x="900" y="420" width="620" height="105" class="box" fill="#fff4e5" stroke="#c28b3c"/>
-<text x="1210" y="462" text-anchor="middle" class="t">DN Query</text><text x="1210" y="497" text-anchor="middle" class="s">Noisy GT class IDs + noisy GT boxes</text>
+<path d="M390 370 V420" class="line"/>
+<rect x="80" y="430" width="620" height="95" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="390" y="470" text-anchor="middle" class="t">Normal Query</text><text x="390" y="503" text-anchor="middle" class="s">Top-K Memory + selected reference boxes</text>
 
-<rect x="900" y="565" width="620" height="105" class="box" fill="#f5effb" stroke="#9274b8"/>
-<text x="1210" y="608" text-anchor="middle" class="t">Trainable Embedding Table</text>
-<text x="1210" y="642" text-anchor="middle" class="s">E [81,256] · normal-init classes · padding row fixed</text>
-<path d="M1210 525 V565" class="line"/>
-<path d="M390 525 V710 H800" class="line"/>
-<path d="M1210 670 V710 H800" class="line"/>
-<rect x="400" y="720" width="800" height="95" class="box" fill="#e9f5f0" stroke="#438b72"/>
-<text x="800" y="760" text-anchor="middle" class="t">Concat → 6-layer Decoder</text>
-<text x="800" y="793" text-anchor="middle" class="s">Training example: Q=492 · Inference: Q=300</text>
-<path d="M800 815 V860" class="line"/>
-<rect x="400" y="870" width="800" height="90" class="box" fill="#eef2f7" stroke="#64748b"/>
-<text x="800" y="908" text-anchor="middle" class="t">Decoder Outputs → Split DN / Normal</text>
-<text x="800" y="940" text-anchor="middle" class="s">DN 192 · Normal 300</text>
+<path d="M1210 370 V420" class="dash"/>
+<rect x="900" y="430" width="620" height="95" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="1210" y="470" text-anchor="middle" class="t">Trainable Class Embedding Table</text><text x="1210" y="503" text-anchor="middle" class="s">E [81,256] · 80 normal-init class rows + padding row</text>
+<path d="M1210 525 V570" class="line"/>
+<rect x="900" y="580" width="620" height="95" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="1210" y="620" text-anchor="middle" class="t">DN Query Content + Reference</text><text x="1210" y="653" text-anchor="middle" class="s">Content [B,N_DN,256] · Ref [B,N_DN,4]</text>
 
-<path d="M800 960 V995 H390 V1020" class="line"/>
-<path d="M800 995 H1210 V1020" class="line"/>
-<rect x="80" y="1030" width="620" height="105" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
-<text x="390" y="1070" text-anchor="middle" class="t">Normal Loss</text><text x="390" y="1105" text-anchor="middle" class="s">Hungarian Matching + MAL / Box / Local</text>
-<rect x="900" y="1030" width="620" height="105" class="box" fill="#fff4e5" stroke="#c28b3c"/>
-<text x="1210" y="1070" text-anchor="middle" class="t">DN Loss</text><text x="1210" y="1105" text-anchor="middle" class="s">Known positive indices + negative classification</text>
+<path d="M390 525 V715 H800 V745" class="line"/>
+<path d="M1210 675 V715 H800 V745" class="dash"/>
+<rect x="400" y="755" width="800" height="95" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="800" y="795" text-anchor="middle" class="t">Concat → 6-layer Decoder</text><text x="800" y="828" text-anchor="middle" class="s">Training example Q=492 · Inference Q=300</text>
+<path d="M800 850 V895" class="line"/>
+<rect x="400" y="905" width="800" height="85" class="box" fill="#eef2f7" stroke="#64748b"/>
+<text x="800" y="940" text-anchor="middle" class="t">Decoder Outputs → Split DN / Normal</text><text x="800" y="972" text-anchor="middle" class="s">Split occurs after all Decoder layers</text>
 
-<path d="M390 1135 V1170 H800 V1200" class="grad"/>
-<path d="M1210 1135 V1170 H800 V1200" class="grad"/>
-<rect x="400" y="1210" width="800" height="70" class="box" fill="#e9f5f0" stroke="#438b72"/>
-<text x="800" y="1254" text-anchor="middle" class="t">Backward → AdamW Update → EMA</text>
+<path d="M800 990 V1030 H390 V1060" class="line"/>
+<path d="M800 1030 H1210 V1060" class="line"/>
+<rect x="80" y="1070" width="620" height="95" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="390" y="1110" text-anchor="middle" class="t">Normal Loss</text><text x="390" y="1143" text-anchor="middle" class="s">Hungarian Matching + MAL / Box / Local</text>
+<rect x="900" y="1070" width="620" height="95" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="1210" y="1110" text-anchor="middle" class="t">DN Loss</text><text x="1210" y="1143" text-anchor="middle" class="s">Known positive indices + negative classification</text>
 
-<path d="M1210 1135 V1160 H1450 V670 H1520" class="grad"/>
-<text x="1430" y="890" text-anchor="middle" class="tiny" transform="rotate(-90 1430 890)">DN loss gradient updates class Embedding weights</text>
-<text x="800" y="1295" text-anchor="middle" class="tiny">Hungarian assignment is non-differentiable; selected Query Content / reference updates and DDF teacher targets include detach operations.</text>
+<path d="M390 1165 V1200 H800 V1230" class="grad"/>
+<path d="M1210 1165 V1200 H800 V1230" class="grad"/>
+<rect x="400" y="1240" width="800" height="85" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="800" y="1275" text-anchor="middle" class="t">Total Loss → Backward → AdamW / EMA</text>
+<text x="800" y="1308" text-anchor="middle" class="s">Gradients update Backbone, Encoder, Decoder and trainable DN Embedding</text>
+
+<path d="M1210 1165 V1190 H1550 V625 H1520" class="grad"/>
+<text x="1430" y="900" text-anchor="middle" class="tiny" transform="rotate(-90 1430 900)">DN loss gradient updates class Embedding</text>
+<rect x="80" y="1350" width="1440" height="45" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="800" y="1380" text-anchor="middle" class="tiny">Non-gradient / stop-gradient operations: Hungarian assignment · Top-K indices · selected Query Content detach · per-layer reference detach · DDF teacher target detach</text>
 </svg>
