@@ -1558,13 +1558,13 @@ $$
 | Reference Shape | $[B,300,4]$ | $[B,N_{DN},4]$ |
 | 是否来自图像特征 | 是 | 初始 Content 否，进入 Decoder 后通过 Cross-Attention 读取图像特征 |
 
-位置编码在 Decoder 内部由同一个 query_pos_head MLP 根据当前参考框生成：
+位置编码在 Decoder 开始时由初始参考框经过 query_pos_head MLP 生成一次，并在各层复用：
 
 $$
 Q_{pos}=MLP(R)
 $$
 
-所以 DN Query 的 256 维 Content 来自类别 Embedding；4 维 Reference Box 则通过位置编码 MLP 转换成另一条 256 维的位置特征。
+所以 DN Query 的 256 维 Content 来自类别 Embedding；4 维初始 Reference Box 则通过位置编码 MLP 生成 256 维的位置特征，并与 Normal Query 的位置编码一起在 Decoder 各层复用。
 
 接下来分别沿 Query 维度（第 1 维）拼接 Content 和 Reference Boxes。源码的拼接顺序是 **DN 在前、Normal 在后**：
 
@@ -1795,7 +1795,7 @@ R_0:[B,Q,4]
 Q_{pos}:[B,Q,256]
 $$
 
-因此，Decoder 不是只接收一个 492×256 的 Tensor。它同时接收 Query Content、Reference Boxes 和图像 Memory；位置编码由参考框在 Decoder 内部计算。
+因此，Decoder 不是只接收一个 492×256 的 Tensor。它同时接收 Query Content、Reference Boxes 和图像 Memory；位置编码由初始参考框在 Decoder 内部计算一次，再在各层复用。
 
 ### 11.3 第一步：Query Self-Attention
 
