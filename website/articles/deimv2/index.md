@@ -1787,11 +1787,11 @@ DEIMTransformer:
 
 Decoder 内部根据参考框生成位置特征：
 
-$
+$$
 R:[B,Q,4]
 \xrightarrow{query\_pos\_head}
 Q_{pos}:[B,Q,256]
-$
+$$
 
 因此，Decoder 不是只接收一个 492×256 的 Tensor。它同时接收 Query Content、Reference Boxes 和图像 Memory；位置编码由参考框在 Decoder 内部计算。
 
