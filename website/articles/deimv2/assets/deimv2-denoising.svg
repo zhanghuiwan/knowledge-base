@@ -17,6 +17,7 @@ text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
 <text x="900" y="158" text-anchor="middle" class="t">Ground Truth</text>
 <text x="900" y="190" text-anchor="middle" class="s">6 labels + 6 normalized boxes (cx,cy,w,h)</text>
 
+<path d="M900 210 V280" class="line"/>
 <path d="M900 210 V245 H400 V280" class="line"/>
 <path d="M900 210 V245 H1400 V280" class="line"/>
 <rect x="100" y="290" width="600" height="100" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
@@ -51,6 +52,8 @@ text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
 <text x="1400" y="670" text-anchor="middle" class="s">Noisy reference boxes [1,192,4]</text>
 <text x="1400" y="705" text-anchor="middle" class="tiny">Coordinates remain separate from class content</text>
 
+<path d="M900 390 V810 H400 V835" class="dash"/>
+<path d="M900 810 H1400 V835" class="dash"/>
 <path d="M400 790 V835" class="line"/>
 <path d="M1400 730 V835" class="line"/>
 <rect x="100" y="845" width="600" height="90" class="box" fill="#e9f5f0" stroke="#438b72"/>
