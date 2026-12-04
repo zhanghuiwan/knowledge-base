@@ -1815,15 +1815,15 @@ $$
 
 Encoder Top-K 已经为每个 Query 提供初始参考框。进入 Decoder 后，第一层还会使用 Pre BBox Head 对该参考框进行一次预测修正：
 
-$
+$$
 B_{pre}=\sigma\left(Head_{pre}(H_0)+InverseSigmoid(Ref_{enc})\right)
-$
+$$
 
 然后将它 detach，作为分布回归各层共用的初始参考框：
 
-$
+$$
 Ref_0=B_{pre}.detach(),\qquad Ref_0:[B,Q,4]
-$
+$$
 
 后续每一层根据四条边的距离分布预测框的边界。
 
@@ -1887,7 +1887,7 @@ LQE 的输入来自：
 需要注意，当前源码中有注释：
 
 ~~~python
-# Lqe does not affect the performance here.
+> 源码注释：`Lqe does not affect the performance here.`
 ~~~
 
 因此，虽然模块存在于实现中，但不能仅凭模块名称就宣称它一定带来明显的 AP 提升。
@@ -2184,7 +2184,7 @@ $$
 
 分布蒸馏的核心形式：
 
-$
+$$
 L_{DDF}
 =
 T^2
@@ -2195,7 +2195,7 @@ p_s
 \right),\qquad
 p_s=Softmax\left(\frac{z_s}{T}\right),\quad
 p_t=Softmax\left(\frac{z_t}{T}\right)
-$
+$$
 
 其中：
 
@@ -2661,9 +2661,9 @@ use_focal_loss: True
 
 因此模型使用 Sigmoid，而不是 Softmax。
 
-$
+$$
 Scores=\sigma(pred\_logits)
-$
+$$
 
 对于 80 类 COCO，分类输出的最后一维就是 80，而不是额外增加一个 no-object 类别通道。未匹配 Query 在训练时通过全零类别目标接受负样本监督。
 
