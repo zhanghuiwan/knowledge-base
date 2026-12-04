@@ -82,7 +82,7 @@ DEIMv2 不是简单的 DINOv3 + Detection Head，而是由多个部分组成：
 | Spatial Tuning Adapter（STA） | 将 ViT 的单尺度特征转换为检测所需的多尺度特征，并补充局部细节 |
 | HybridEncoder / LiteEncoder | 在尺度内部进行特征交互，并完成跨尺度融合 |
 | DEIM Transformer Decoder | 从候选位置中选择 Query，并逐层细化目标框 |
-| Efficient Decoder | 使用 SwiGLU、RMSNorm、Gateway 和共享 Query Position MLP 参数，按层更新参考框并重新计算位置编码 |
+| Efficient Decoder | 使用 SwiGLU、RMSNorm、Gateway 和根据初始参考框生成 Query Position Embedding，并在 Decoder 各层复用 |
 | Dense O2O | 通过数据增强增加训练图片中的目标数量，增强一对一监督 |
 | Copy-Blend | 在对象级别增加训练目标，而不是只在整张图像级别做增强 |
 | MAL、FGL、DDF | 改进匹配质量、分类监督和边界框定位监督 |
@@ -1769,6 +1769,8 @@ DEIMTransformer:
 4. SwiGLU FFN。
 5. RMSNorm。
 
+注意源码位置：DEIMv2 实际使用的 TransformerDecoderLayer 定义在 deim_decoder.py，并在其中实现 RMSNorm、SwiGLUFFN 和 Gateway。它从 dfine_decoder.py 复用的是 MSDeformableAttention、LQE、Integral 等组件，不是直接使用 dfine_decoder.py 中的基础 TransformerDecoderLayer。阅读时不要把两个文件里的 Decoder Layer 混为一谈。
+
 与原始 DETR 不同，Cross-Attention 不是让每个 Query 对 8400 个 Token 做完整全局 Attention，而是围绕参考框在不同尺度上采样有限数量的特征点。
 
 ### 11.2.1 Decoder 的三个核心输入
@@ -1788,7 +1790,7 @@ DEIMTransformer:
 Decoder 内部根据参考框生成位置特征：
 
 $$
-R:[B,Q,4]
+R_0:[B,Q,4]
 \xrightarrow{query\_pos\_head}
 Q_{pos}:[B,Q,256]
 $$
@@ -2020,34 +2022,56 @@ $$
 
 它的计算相对简单，适合在 Transformer Decoder 中多次使用。
 
-### 11.8 Query Position Embedding：共享的是 MLP 参数，不是每层的向量
+### 11.8 Query Position Embedding：初始位置编码在 Decoder 层间复用
 
-DEIMv2 使用参考框生成 Query Position Embedding：
+DEIMv2 的 Query Position Embedding 来自初始参考框：
 
 $$
-Q_{pos}^{(i)}=MLP_{query\_pos}(R_i)
+R_0:[B,Q,4]
+\xrightarrow{query\\_pos\\_head}
+Q_{pos}:[B,Q,256]
 $$
 
-其中 $R_i$ 是第 $i$ 层 Decoder 使用的参考框。
+这里需要区分两个概念：
 
-源码中的 query_pos_head 是同一个 MLP 模块，因此**各层共享的是这个 MLP 的参数**。但位置编码向量并不是在 Decoder 开始时只计算一次、然后所有层重复使用。
+- Reference Boxes 会随着 Decoder 层数逐步更新。
+- Query Position Embedding 在 Decoder 开始时根据初始参考框计算，然后在各层之间复用。
 
-实际执行顺序是：
+源码中的执行顺序非常明确：
 
-1. 取当前层的参考框 $R_i$。
-2. 执行 query_pos_head($R_i$)，生成当前层的位置编码。
-3. 将位置编码送入当前层 Decoder。
-4. 当前层预测新的框，并将其 detach 后作为下一层的参考位置。
-5. 下一层再用更新后的参考框重新计算位置编码。
+~~~python
+ref_points_detach = F.sigmoid(ref_points_unact)
+query_pos_embed = query_pos_head(ref_points_detach).clamp(
+    min=-10, max=10
+)
 
-所以：
+for i, layer in enumerate(self.layers):
+    ref_points_input = ref_points_detach.unsqueeze(2)
+    output = layer(
+        output,
+        ref_points_input,
+        value,
+        spatial_shapes,
+        attn_mask,
+        query_pos_embed
+    )
+    ...
+    ref_points_detach = inter_ref_bbox.detach()
+~~~
 
-- query_pos_head 的 MLP 权重在各层之间共享。
-- 参考框会逐层更新。
-- 每一层的位置编码向量会根据当前参考框重新计算。
+注意：生成 query_pos_embed 的语句位于 Decoder 循环之前，而更新 ref_points_detach 的语句位于循环内部。
 
-这三件事不能混为一谈。源码中 query_pos_head(ref_points_detach) 位于 Decoder 循环内部，正是每层重新计算的依据。
+因此，DEIMv2-X 的实际过程是：
 
+1. 将初始 Reference Boxes 经过 Sigmoid。
+2. 使用 query_pos_head MLP 生成初始 Query Position Embedding。
+3. 这份位置编码向量传给每一层 Decoder 使用。
+4. 每一层仍会更新用于 Deformable Cross-Attention 的参考框。
+5. 但更新后的参考框不会再次送入 query_pos_head 生成新的位置编码。
+
+X 配置的 layer_scale=1，因此不会触发后续层对 query_pos_embed 的尺寸插值，六层使用的是同一份位置编码 Tensor。
+
+所以这里不只是 MLP 参数共享，而是**初始 Query Position Embedding 本身也在 Decoder 层间复用**；逐层更新的是 Cross-Attention 使用的 Reference Points。
 
 ---
 
@@ -3334,7 +3358,7 @@ DEIMv2 沿用实时 DETR 的整体结构，但主要改动集中在：
 - 为超轻量模型提供 HGNetv2 分支。
 - 使用 DEIM 的 Dense O2O 和 MAL。
 - 使用 Copy-Blend 增强。
-- 对 Decoder 使用 SwiGLU、RMSNorm，并在各层共享 Query Position MLP 的参数。
+- 对 Decoder 使用 SwiGLU、RMSNorm 和 Gateway；初始 Query Position Embedding 在各层复用。
 - 继承 D-FINE 风格的分布式定位细化。
 
 ### 21.3 相较 DEIM
