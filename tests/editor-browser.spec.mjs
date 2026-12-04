@@ -132,7 +132,7 @@ test('article Mermaid charts render on direct load and client-side navigation', 
 
 test('DEIMv2 architecture SVG diagrams load', async ({page}) => {
   await page.goto(base + 'articles/deimv2/')
-  const diagrams = page.locator('.VPDoc .vp-doc img[src*="deimv2-"]')
+  const diagrams = page.locator('.VPDoc .vp-doc img')
   await expect(diagrams).toHaveCount(11)
   await expect.poll(() => diagrams.evaluateAll(images =>
     images.every(image => image.complete && image.naturalWidth > 0)
