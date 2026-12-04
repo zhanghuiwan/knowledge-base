@@ -1,1405 +1,3211 @@
 ---
-title: DEIMv2 深度解析：DINOv3 特征如何适配实时 DETR
-description: 从论文 v5、官方源码、模型配置和 Hugging Face 权重出发，拆解 DEIMv2 的双 Backbone 路线、STA、Hybrid/Lite Encoder、Transformer Decoder、Dense O2O、Copy-Blend、损失函数、实验结果与部署。
+title: "DEIMv2：从 DINOv3 特征到实时 DETR 的完整架构与维度解析"
+description: "以 DEIMv2-L 为主线，从输入图片、DINOv3 与 STA、多尺度 Encoder、Anchor 与 Query Selection、Denoising Query、Transformer Decoder、FDR、MAL、FGL/DDF，到训练、反向传播、推理、实验和部署，逐层追踪真实 Tensor Shape 并核对官方源码。"
 ---
 
-# DEIMv2 深度解析：DINOv3 特征如何适配实时 DETR
+# DEIMv2：从 DINOv3 特征到实时 DETR 的完整架构与维度解析
 
-> 本文从论文、官方实现和模型配置三个层面分析 DEIMv2。重点回答：它由哪些网络模块组成？DINOv3 的单尺度特征如何变成检测所需的多尺度特征？DEIM 的 Dense O2O 和 MAL 如何训练？Decoder 如何产生边界框？论文指标与当前代码配置有哪些差异？
+## 阅读说明
 
-**资料版本**
+本文介绍的是 **Real-Time Object Detection Meets DINOv3（DEIMv2）**。写作方式按照完整拆解 DETR-R50 的技术文章组织：不只介绍模块名称，而是从一张图片进入模型开始，沿着官方实现逐层追踪 Tensor Shape，解释每个模块为什么存在、具体执行什么计算，以及训练时梯度如何流动。
 
-- 论文：*Real-Time Object Detection Meets DINOv3*，使用 arXiv v5，修订日期为 2026-10-27。
-- 官方代码：Intellindust-AI-Lab/DEIMv2，本文核对的 main 提交为 [f005f50](https://github.com/Intellindust-AI-Lab/DEIMv2/tree/f005f50ce565e63f6c298feccb51901a98c3d035)，日期为 2026-10-23。
-- 模型配置：以该提交中的 YAML 为主；权重结构另外核对作者的 Hugging Face 配置。
-- 指标：优先使用论文 v5 和官方仓库 2026-10-22 修正后的 FLOPs 数据。
+为了让维度变化可以直接计算，全文采用以下主线：
 
-论文、源码和模型卡不是同一个概念：论文描述研究方法与实验结果，YAML 描述可运行配置，模型卡描述已发布权重的结构。遇到不一致时，本文分别说明，不把它们拼成一个虚构的“统一版本”。
+- 主模型：官方 DEIMv2-L。
+- 输入图片：$640\times640$。
+- Batch Size：$B$；单张图片推导时令 $B=1$。
+- Backbone：DINOv3 ViT-Small/16。
+- 检测类别：以 COCO 的 80 类为例。
+- CNN 特征统一使用 $[B,C,H,W]$。
+- Transformer 序列优先使用 $[B,N,D]$。
+- $N$ 表示 Token 或 Query 数量，$D$ 表示每个 Token 的隐藏维度。
 
-## 一、先理解 DEIMv2 是什么
+本文会区分三类信息：
 
-DEIMv2 的论文标题是 **Real-Time Object Detection Meets DINOv3**，作者为 Shihua Huang、Yongjie Hou、Longfei Liu、Xuanlong Yu 和 Xi Shen。它建立在作者此前的 DEIM 训练框架上，将 DINOv3 的视觉特征引入实时 DETR 检测器，同时保留面向轻量部署的 CNN 路线。
+1. **论文设计**：作者在论文中提出的动机、方法和实验结论。
+2. **官方实现**：DEIMv2 GitHub 仓库中实际执行的模块、配置和前向路径。
+3. **分析推导**：根据论文、配置和源码推导出的 Tensor Shape、计算过程及适用性判断。
 
-它不是简单地把 DINOv3 接到一个 DETR Head 上。完整系统包含四类设计：
+### 资料版本
 
-1. **两条 Backbone 路线**：S、M、L、X 使用 DINOv3 预训练或蒸馏得到的 ViT；Nano、Pico、Femto、Atto 使用不同规模的 HGNetv2。
-2. **不同的多尺度特征适配方式**：ViT 路线使用 Spatial Tuning Adapter（STA）；HGNetv2 路线使用 HybridEncoder 或 LiteEncoder。
-3. **高效的 Transformer Decoder**：使用多尺度可变形交叉注意力、SwiGLU FFN、RMSNorm、共享 Query Position Embedding，并保留 D-FINE 风格的分布式边界框细化。
-4. **改进训练监督**：继承 DEIM 的 Dense One-to-One（Dense O2O）和 Matchability-Aware Loss（MAL），并增加对象级 Copy-Blend 数据增强。
+为避免把论文、GitHub 配置和 Hugging Face 模型卡中不同时间的参数混在一起，本文固定以下资料版本：
+
+| 资料 | 本文采用的版本 |
+|---|---|
+| 论文 | [Real-Time Object Detection Meets DINOv3，arXiv v5](https://arxiv.org/abs/2509.20787v5)，2026-10-27 修订 |
+| 官方代码 | [Intellindust-AI-Lab/DEIMv2](https://github.com/Intellindust-AI-Lab/DEIMv2) |
+| 源码核对提交 | [f005f50](https://github.com/Intellindust-AI-Lab/DEIMv2/tree/f005f50ce565e63f6c298feccb51901a98c3d035)，2026-10-23 |
+| 主要配置 | configs/deimv2/deimv2_dinov3_l_coco.yml |
+| 基础配置 | configs/base/deimv2.yml |
+| 模型权重 | [Intellindust 官方 Hugging Face 组织](https://huggingface.co/Intellindust) |
+| DINOv3 | [DINOv3 论文](https://arxiv.org/abs/2508.10104) 与 [官方 GitHub](https://github.com/facebookresearch/dinov3) |
+
+论文描述研究方法和实验，YAML 描述可运行配置，Hugging Face 配置描述实际发布的检测模型。三者有不一致时，本文会单独指出，不把不同版本拼成一个不存在的配置。
+
+**为什么选 DEIMv2-L 追踪？**
+
+L 使用官方 DINOv3 ViT-Small 预训练权重，是最能体现 DINOv3 + STA + 多尺度检测这条主路线的配置。S/M 使用从 DINOv3 蒸馏得到的 Tiny Backbone；Nano/Pico/Femto/Atto 则转向 HGNetv2 轻量 CNN 路线。后文会分别说明这些分支。
+
+---
+
+## 1. DEIMv2 想解决什么问题？
+
+### 1.1 为什么要把 DINOv3 引入实时目标检测？
+
+DINOv3 是一个自监督视觉预训练模型。通过大规模预训练，它能够学习比较通用的视觉特征，在不同图像和任务之间具有较强的迁移能力。
+
+但一个预训练视觉 Backbone 并不等于一个完整的目标检测器。
+
+目标检测除了需要判断图像中有什么，还必须回答：
+
+- 目标具体在哪里？
+- 一张图中有多少个目标？
+- 多个目标如何分别定位？
+- 大目标和小目标如何同时检测？
+- 如何在精度和推理成本之间取得平衡？
+
+DINOv3 的 ViT Backbone 原生主要产生步长为 16 的 Patch 特征，而检测器通常希望获得多个尺度的特征图。
+
+因此，直接把 DINOv3 的最后一层特征接到一个分类头或普通检测头上，并不能自然解决多尺度目标检测问题。
+
+DEIMv2 的核心研究问题是：
+
+**如何把 DINOv3 的强语义特征适配到实时 DETR 检测框架中，同时保留多尺度定位能力和较低的推理成本？**
+
+### 1.2 DEIMv2 的主要设计
+
+DEIMv2 不是简单的 DINOv3 + Detection Head，而是由多个部分组成：
+
+| 设计 | 解决的问题 |
+|---|---|
+| DINOv3 Backbone | 提供较强的通用语义特征 |
+| Spatial Tuning Adapter（STA） | 将 ViT 的单尺度特征转换为检测所需的多尺度特征，并补充局部细节 |
+| HybridEncoder / LiteEncoder | 在尺度内部进行特征交互，并完成跨尺度融合 |
+| DEIM Transformer Decoder | 从候选位置中选择 Query，并逐层细化目标框 |
+| Efficient Decoder | 使用 SwiGLU、RMSNorm、Gateway 和共享 Query Position Embedding 降低 Decoder 开销 |
+| Dense O2O | 通过数据增强增加训练图片中的目标数量，增强一对一监督 |
+| Copy-Blend | 在对象级别增加训练目标，而不是只在整张图像级别做增强 |
+| MAL、FGL、DDF | 改进匹配质量、分类监督和边界框定位监督 |
 
 可以先用一句话概括：
 
-**DEIMv2 = RT-DETR 风格的检测框架 +（DINOv3/STA 或轻量 HGNetv2）+ DEIM 训练策略 + D-FINE 风格的定位细化。**
+**DEIMv2 = DINOv3 + STA（或轻量 HGNetv2）+ 多尺度 Encoder + 实时 DETR Decoder + DEIM 训练策略 + D-FINE 风格的定位细化。**
 
-这里的“+”表示技术组合，不代表这些方法由同一篇论文首次提出。
+这里的加号表示技术组合，并不意味着这些模块全部由 DEIMv2 首次提出。
 
-### 1.1 论文、代码与模型入口
+### 1.3 它和原始 DETR 有什么根本区别？
 
-| 资料 | 用途 |
-|---|---|
-| [DEIMv2 论文 v5](https://arxiv.org/abs/2509.20787v5) | 方法、实验结果和模型规格 |
-| [论文 PDF v5](https://arxiv.org/pdf/2509.20787v5) | 阅读原始公式、图和表格 |
-| [DEIMv2 官方 GitHub](https://github.com/Intellindust-AI-Lab/DEIMv2) | 训练、配置、推理和部署 |
-| [官方代码核对版本](https://github.com/Intellindust-AI-Lab/DEIMv2/tree/f005f50ce565e63f6c298feccb51901a98c3d035) | 本文分析所依据的代码提交 |
-| [DEIMv2 项目页面](https://intellindust-ai-lab.github.io/projects/DEIMv2/) | 项目介绍 |
-| [Intellindust Hugging Face 组织](https://huggingface.co/Intellindust) | 作者发布的检测模型权重 |
-| [DINOv3 论文](https://arxiv.org/abs/2508.10104) | 理解预训练 Backbone 的来源 |
-| [DINOv3 官方代码](https://github.com/facebookresearch/dinov3) | 理解 DINOv3 的模型实现 |
+原始 DETR 的标准检测流程是：
 
-### 1.2 DEIM、RT-DETR、D-FINE、DINOv3 简介
+1. Backbone 提取单尺度特征。
+2. Transformer Encoder 对所有图像 Token 进行全局交互。
+3. 使用固定数量的可学习 Object Queries。
+4. Decoder 通过 Cross-Attention 从图像 Memory 中读取特征。
+5. Hungarian Matching 建立 Query 与 GT 的一对一关系。
 
+DEIMv2 沿用端到端集合预测的思路，但 Query 的来源、特征处理和 Decoder 都发生了变化：
 
-| 方法 | 主要解决的问题 | 在 DEIMv2 中的关系 |
+| 对比项 | 原始 DETR | DEIMv2 |
 |---|---|---|
-| RT-DETR | 实时端到端检测器的整体组织方式，包括 Backbone、Hybrid Encoder、Decoder | DEIMv2 沿用类似的整体组织方式 |
-| DEIM | 通过 Dense O2O 和 MAL 改善 DETR 的训练监督与收敛 | DEIMv2 继承并扩展这套训练策略 |
-| D-FINE | 将边界框回归改造成细粒度分布细化，并引入定位自蒸馏 | DEIMv2 的 Decoder 和局部定位损失采用相关设计 |
-| DINOv3 | 自监督视觉预训练模型，提供通用视觉特征 | 为 S/M/L/X 提供预训练或蒸馏 Backbone |
-| HGNetv2 | 面向实时检测的高效 CNN Backbone | 为 Nano/Pico/Femto/Atto 提供轻量特征 |
+| Backbone | ResNet-50 等 CNN | DINOv3 ViT 或 HGNetv2 |
+| 特征尺度 | 标准检测版主要使用单尺度 | 多尺度特征 |
+| Query 来源 | 可学习的 Query Embedding | Encoder 输出中 Top-K 选择的候选特征 |
+| Query 初始化 | Query Content 初始为零 | 默认从 Top-K Encoder Memory 中取特征 |
+| 参考位置 | 原始 DETR 没有这种 Anchor Top-K 初始化 | 根据特征网格生成参考框，再预测修正量 |
+| Decoder Cross-Attention | 全局 Cross-Attention | Multi-Scale Deformable Cross-Attention |
+| 训练匹配 | Hungarian Matching | Hungarian Matching，并在训练后期切换匹配代价 |
+| 训练辅助机制 | Auxiliary Loss | Denoising Query、Encoder Auxiliary、Decoder Auxiliary、Dense O2O |
+| 边界框回归 | 直接回归归一化坐标 | Fine-Grained Distribution Refinement |
+| 推理后处理 | 无传统 NMS | Top-K 后处理，无传统 NMS |
 
+所以，DEIMv2 不是把原始 DETR 的 Query 数量简单增加，也不是只换了一个更强的 Backbone，而是对检测特征、Query 初始化、Decoder 和训练监督都做了调整。
 
-### 1.3 DEIM 与 DEIMv2 的区别
+### 1.4 DEIM、D-FINE、RT-DETR 和 DINOv3 分别贡献了什么？
 
-DEIM（CVPR 2025）的主要贡献在训练机制：
+| 方法 | 主要贡献 | 在 DEIMv2 中的关系 |
+|---|---|---|
+| RT-DETR / RT-DETRv2 | Backbone、Hybrid Encoder、Decoder 的实时 DETR 组织方式 | DEIMv2 的整体架构沿用相近思路 |
+| DEIM | Dense O2O、Matchability-Aware Loss（MAL） | DEIMv2 继承并扩展其训练策略 |
+| D-FINE | Fine-Grained Distribution Refinement、FGL、DDF 等定位设计 | DEIMv2 的边界框分布细化和 Local Loss 使用相关设计 |
+| DINOv3 | 自监督视觉预训练 | 为 S/M/L/X 提供 ViT Backbone |
+| HGNetv2 | 高效 CNN Backbone | 为 Nano/Pico/Femto/Atto 提供轻量 Backbone |
 
-- Dense O2O：通过数据增强增加每张训练图像中的目标数量，从而增加一对一匹配监督的数量。
-- MAL：针对 Dense O2O 带来的低质量匹配，设计能够感知匹配质量的分类损失。
+需要注意：论文中引用一个方法，不代表整个方法都被原样搬过来。具体实现以 DEIMv2 自己的配置和源码为准。
 
-DEIMv2 在此基础上进一步改进模型结构与训练数据：
+---
 
-- 将 DINOv3 或其蒸馏得到的 ViT 特征用于较大模型。
-- 使用 STA 将 ViT 特征适配为检测所需的多尺度特征。
-- 为超轻量级模型设计裁剪后的 HGNetv2 分支。
-- 使用 SwiGLU、RMSNorm 和共享 Query Position Embedding 简化 Decoder。
-- 在对象级别增加 Copy-Blend。
+## 2. DEIMv2 整体架构
 
+### 2.1 整体数据流
 
-## 二、整体网络架构与八种模型规格
+![DEIMv2 整体网络结构](./assets/deimv2-overview.svg)
 
-DEIMv2 的整体前向过程可以写成：
+DEIMv2 的主干检测流程可以分为五个部分：
 
-$$
-\text{Image}
-\rightarrow
-\text{Backbone}
-\rightarrow
-\text{Encoder}
-\rightarrow
-\text{Decoder}
-\rightarrow
-\text{PostProcessor}
-$$
+1. **Backbone**：从输入图片提取视觉特征。
+2. **Feature Adapter / Encoder**：构建和融合多尺度特征。
+3. **Encoder Output + Query Selection**：为每个空间位置生成分类和框预测，从中选择 Top-K Query。
+4. **Transformer Decoder**：通过 Self-Attention 和 Multi-Scale Deformable Cross-Attention 逐层更新 Query。
+5. **Prediction + PostProcessor**：输出类别分数和 Bounding Box，再通过 Top-K 得到最终检测结果。
 
-### 2.1 两条 Backbone 路线
-
-~~~mermaid
-flowchart TD
-    A["输入图像"] --> B{"模型规格"}
-    B -->|"S / M / L / X"| C["DINOv3 或蒸馏 ViT-Tiny"]
-    C --> D["STA：语义特征与空间细节融合"]
-    D --> E["1/8、1/16、1/32 三尺度特征"]
-    E --> F["HybridEncoder"]
-    B -->|"Nano"| G["HGNetv2-B0"]
-    G --> H["1/16、1/32 两尺度特征"]
-    H --> I["HybridEncoder"]
-    B -->|"Pico / Femto / Atto"| J["裁剪 HGNetv2"]
-    J --> K["1/16 特征"]
-    K --> L["LiteEncoder"]
-    L --> M["1/16、1/32 两尺度特征"]
-    F --> N["DEIM Transformer Decoder"]
-    I --> N
-    M --> N
-    N --> O["分类分数与边界框"]
-    O --> P["Top-K 后处理"]
-    P --> Q["检测结果"]
-~~~
-
-两条路线的差异：
-
-- **ViT 路线**：DINOv3 的语义特征较强，但原生 ViT 输出是单尺度 Patch 特征，需要 STA 补充局部细节并构建多尺度表示。
-- **HGNetv2 路线**：直接使用 CNN 的层级特征。Nano 已有两个 Backbone 输出尺度，Pico/Femto/Atto 则只保留一个主要尺度，再由 LiteEncoder 生成第二个尺度。
+其中，训练阶段还会额外加入 Denoising Query，并计算 Hungarian Matching、MAL、BBox Loss、FGL、DDF 等损失。
 
 ### 2.2 八种官方模型规格
 
-下表中的输入尺寸、参数量、GFLOPs 和 AP 以论文 v5 的模型规格表及官方仓库修正后的 Model Zoo 为准。参数量和计算量经过四舍五入。
+DEIMv2 并不是只有一个 DINOv3-L 模型，而是一个包含八种规格的模型家族。
 
-| 规格 | Backbone | Encoder | 特征尺度数 | Decoder 层数 | Query 数 | 输入尺寸 | 参数量 | GFLOPs | COCO AP |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|
-| Atto | HGNetv2-Atto | LiteEncoder | 2 | 3 | 100 | 320 | 0.49M | 0.76 | 23.8 |
-| Femto | HGNetv2-Femto | LiteEncoder | 2 | 3 | 150 | 416 | 0.96M | 1.67 | 31.0 |
-| Pico | HGNetv2-Pico | LiteEncoder | 2 | 3 | 200 | 640 | 1.51M | 5.15 | 38.5 |
-| Nano（N） | HGNetv2-B0 | HybridEncoder | 2 | 3 | 300 | 640 | 3.57M | 6.86 | 43.0 |
-| S | ViT-Tiny | HybridEncoder | 3 | 4 | 300 | 640 | 9.71M | 49.5 | 50.9 |
-| M | ViT-Tiny+ | HybridEncoder | 3 | 4 | 300 | 640 | 18.11M | 84.1 | 53.0 |
-| L | DINOv3 ViT-Small | HybridEncoder | 3 | 4 | 300 | 640 | 32.18M | 144.5 | 56.0 |
-| X | DINOv3 ViT-Small+ | HybridEncoder | 3 | 6 | 300 | 640 | 50.26M | 200.0 | 57.8 |
+| 规格 | Backbone | Encoder | 输出尺度 | Decoder 层数 | Query 数 | 输入尺寸 |
+|---|---|---|---|---:|---:|---:|
+| S | ViT-Tiny | HybridEncoder | 1/8、1/16、1/32 | 4 | 300 | 640 |
+| M | ViT-Tiny+ | HybridEncoder | 1/8、1/16、1/32 | 4 | 300 | 640 |
+| L | DINOv3 ViT-Small | HybridEncoder | 1/8、1/16、1/32 | 4 | 300 | 640 |
+| X | DINOv3 ViT-Small+ | HybridEncoder | 1/8、1/16、1/32 | 6 | 300 | 640 |
+| Nano | HGNetv2-B0 | HybridEncoder | 1/16、1/32 | 3 | 300 | 640 |
+| Pico | HGNetv2-Pico | LiteEncoder | 1/16、1/32 | 3 | 200 | 640 |
+| Femto | HGNetv2-Femto | LiteEncoder | 1/16、1/32 | 3 | 150 | 416 |
+| Atto | HGNetv2-Atto | LiteEncoder | 1/16、1/32 | 3 | 100 | 320 |
 
-这里的 Query 数是 Decoder 使用的 Object Query 数量，不等于最终输出的检测框数量。后处理还会根据分类分数进行 Top-K 筛选。
+可以看到，DEIMv2 有两条 Backbone 路线：
 
-### 2.3 为什么模型家族采用两种 Backbone？
+- S/M/L/X：使用 DINOv3 或由 DINOv3 蒸馏得到的 ViT。
+- Nano/Pico/Femto/Atto：使用不同规模的 HGNetv2。
 
-DINOv3 路线主要服务于对精度要求较高的场景：
+这两条路线并不是同一网络简单地缩小宽度和深度，而是采用了不同的特征适配模块。
 
-- L/X 使用官方 DINOv3 ViT-Small / ViT-Small+ 预训练 Backbone。
-- S/M 使用从 DINOv3 ViT-Small 蒸馏得到的 ViT-Tiny / ViT-Tiny+。
-- 四种模型都使用 STA 和三尺度特征。
+### 2.3 先明确一个容易误解的名称：DEIMv2-L 并不是 DINOv3 ViT-L
 
-HGNetv2 路线主要服务于极端资源受限场景：
+DEIMv2 的 L/X 是检测器的规格名称，不是 DINOv3 Backbone 的型号名称。
 
-- Nano 使用 HGNetv2-B0。
-- Pico 在 B0 的基础上移除最后一个 Stage，只保留到 1/16 尺度的输出。
-- Femto 进一步减少 Pico 最后一个 Stage 的 Block 数量。
-- Atto 再缩减最后一个 Block 的通道数。
+具体来说：
 
-这意味着不能简单认为所有 DEIMv2 都使用 DINOv3。Atto、Femto、Pico 和 Nano 并不走 DINOv3 Backbone 路线。
+- DEIMv2-L 使用 DINOv3 ViT-Small/16。
+- DEIMv2-X 使用 DINOv3 ViT-Small+/16。
+- DEIMv2-M 使用 ViT-Tiny+。
+- DEIMv2-S 使用 ViT-Tiny。
 
-## 三、DINOv3 Backbone 与 Spatial Tuning Adapter（STA）
+DINOv3 ViT-Small 和 ViT-Small+ 都是 12 层、384 维的 Backbone。
 
-这是 DEIMv2 最有代表性的结构改进，也是理解 ViT 路线的关键。
+因此，不能把 DEIMv2-L 理解为使用 DINOv3 ViT-L。模型规格 L 和 Backbone 规格 ViT-L 是两个不同概念。
 
-### 3.1 为什么不能直接把 DINOv3 输出送入检测头？
+---
 
-DINOv3 是基于 Vision Transformer 的视觉表征模型。ViT 将输入图像切分为 Patch，再将 Patch 映射成 Token 序列，经过 Transformer Block 提取特征。
+## 3. 输入图片与预处理
 
-假设输入图片为：
+### 3.1 主线输入尺寸
+
+官方 DEIMv2-L COCO 配置使用：
+
+$$
+H=W=640
+$$
+
+输入图片转换为 PyTorch 的 NCHW 格式：
 
 $$
 X\in\mathbb{R}^{B\times3\times640\times640}
 $$
 
-Patch Size 为 16，则 Patch 网格大小为：
+单张图片时：
 
 $$
-H_p=W_p=\frac{640}{16}=40
+X\in\mathbb{R}^{1\times3\times640\times640}
 $$
 
-Patch Token 数量为：
+这里的 3 表示 RGB 三个颜色通道。
+
+官方 L 配置中的主要预处理包括：
+
+1. Mosaic、RandomPhotometricDistort、RandomZoomOut、RandomIoUCrop 等训练增强。
+2. SanitizeBoundingBoxes，清理裁剪或增强后无效的框。
+3. RandomHorizontalFlip。
+4. Resize 到 $640\times640$。
+5. ConvertPILImage，将图像转换为 Float Tensor，并缩放到 $[0,1]$。
+6. Normalize，使用 ImageNet 均值和标准差。
+7. ConvertBoxes，将 Bounding Box 转换为归一化的 $cxcywh$ 格式。
+
+验证阶段不执行 Mosaic、MixUp、Copy-Blend 等随机增强，主要执行 Resize、图像转换和 Normalize。
+
+### 3.2 图像归一化
+
+DEIMv2-L 使用的均值和标准差为：
+
+$$
+\mu=[0.485,0.456,0.406]
+$$
+
+$$
+\sigma=[0.229,0.224,0.225]
+$$
+
+对每个通道执行：
+
+$$
+X'=\frac{X-\mu}{\sigma}
+$$
+
+### 3.3 Bounding Box 的表示
+
+DEIMv2 的训练标签使用归一化的中心点格式：
+
+$$
+b=(c_x,c_y,w,h)
+$$
+
+其中：
+
+- $c_x$：框中心点的归一化横坐标。
+- $c_y$：框中心点的归一化纵坐标。
+- $w$：框宽度除以图片宽度。
+- $h$：框高度除以图片高度。
+
+所以标签框的四个值通常位于 $[0,1]$ 范围内。
+
+这与后续 Decoder 输出的 Bounding Box 格式一致，方便计算 L1、GIoU 和分布式回归损失。
+
+---
+
+## 4. Backbone：DINOv3 ViT-Small 如何提取图像特征？
+
+### 4.1 ViT-Small 的基本配置
+
+DEIMv2-L 使用：
+
+- 模型：DINOv3 ViT-Small。
+- Patch Size：16。
+- Transformer Blocks：12。
+- Hidden Dimension：384。
+- Attention Heads：6。
+- 每个 Head 的维度：64。
+
+输入图片：
+
+$$
+X:[B,3,640,640]
+$$
+
+经过 Patch Embedding，使用卷积核大小为 $16\times16$、Stride=16 的卷积，将图片切分为 Patch：
+
+$$
+H_p=\frac{640}{16}=40
+$$
+
+$$
+W_p=\frac{640}{16}=40
+$$
+
+Patch 数量：
 
 $$
 N=40\times40=1600
 $$
 
-以隐藏维度 $D$ 为例，去除 CLS Token 后的 Patch 特征可以还原为：
+每个 Patch 映射为 384 维向量：
 
 $$
-F_{\text{ViT}}\in\mathbb{R}^{B\times D\times40\times40}
+X_{patch}:[B,1600,384]
 $$
 
-这对应 1/16 尺度的特征。
+DINOv3 还包含 Class Token 和 Storage Tokens。官方实现提取中间层特征时会将这些特殊 Token 与 Patch Token 区分，送入 STA 的是空间 Patch 特征，而不是把 Class Token 当作一个空间位置。
 
-检测目标的尺寸差异很大。小目标需要较高分辨率的特征，大目标则需要更大的感受野和更强的语义信息。检测网络通常需要多个尺度的特征图，例如：
+因此，后续的空间特征图尺寸为：
 
-- 1/8：保留相对丰富的空间细节。
-- 1/16：兼顾空间细节与语义。
-- 1/32：具有更大的感受野和更强的高层语义。
+$$
+[B,384,40,40]
+$$
 
-如果只使用 DINOv3 最后一层的 1/16 特征，就需要额外的结构将其适配为检测所需的多尺度特征。
+### 4.2 为什么不只取最后一层特征？
 
-### 3.2 STA 的核心思想
+ViT 的不同深度包含不同层次的信息。
 
-STA 全称 Spatial Tuning Adapter。它并行使用两条路径：
+可以粗略理解为：
 
-1. **语义路径**：从 DINOv3 不同深度的 Transformer Block 提取 Patch 特征。
-2. **空间细节路径**：将原始 RGB 图像送入轻量 CNN，逐步下采样，提取具有较小感受野的局部细节。
+- 较浅层：保留更多局部纹理、边缘和结构。
+- 中间层：局部结构与语义逐渐结合。
+- 深层：具有更强的语义表达和全局上下文。
 
-最后将两条路径在相同空间尺度上融合。
+如果只取最后一层，虽然语义信息较强，但会损失一部分中间层特征中有价值的空间信息。
 
-~~~mermaid
-flowchart TD
-    A["输入图像 640×640"] --> B["DINOv3 ViT"]
-    A --> C["Spatial Prior Module"]
-    B --> D["选取多个中间 Block 特征"]
-    D --> E["Patch Token 还原为 40×40 特征图"]
-    E --> F["双线性插值"]
-    F --> G1["80×80 语义特征"]
-    F --> G2["40×40 语义特征"]
-    F --> G3["20×20 语义特征"]
-    C --> H1["1/8 CNN 细节特征"]
-    C --> H2["1/16 CNN 细节特征"]
-    C --> H3["1/32 CNN 细节特征"]
-    G1 --> I1["Concat + 1×1 Conv + Norm"]
-    H1 --> I1
-    G2 --> I2["Concat + 1×1 Conv + Norm"]
-    H2 --> I2
-    G3 --> I3["Concat + 1×1 Conv + Norm"]
-    H3 --> I3
-    I1 --> J["多尺度检测特征"]
-    I2 --> J
-    I3 --> J
+DEIMv2 的配置会从多个 Transformer Block 中提取特征。
+
+以 L 配置为例：
+
+~~~yaml
+name: dinov3_vits16
+interaction_indexes: [5, 8, 11]
+finetune: True
+conv_inplane: 32
+hidden_dim: 224
 ~~~
 
-注意：论文将 ViT 中间特征的尺度变换描述为 parameter-free resizing。这里的“无参数”指双线性插值本身不需要学习参数，**并不意味着整个 STA 没有可学习参数**。官方实现中的 Spatial Prior Module、1×1 Conv 和归一化层都是有参数的。
+这里的 interaction_indexes 是源码中的 Python Block 索引。源码按从 0 开始的索引访问 Block，因此 [5,8,11] 对应第 6、9、12 个 Block。
 
-### 3.3 语义路径：提取不同深度的 ViT 特征
+论文正文使用“第 5、8、11 层”的自然语言表述。论文层号和 Python 配置索引的口径需要区分，不能直接把配置数字当作从 1 开始的层号。
 
-DEIMv2 不只使用最后一个 Transformer Block 的输出，而是选择多个中间层。
+### 4.3 DINOv3 的中间层输出 Shape
 
-当前官方配置中：
-
-| 规格 | ViT 类型 | interaction_indexes | Patch 特征维度 |
-|---|---|---|---:|
-| S | ViT-Tiny | [3, 7, 11] | 192 |
-| M | ViT-Tiny+ | [3, 7, 11] | 256 |
-| L | DINOv3 ViT-Small | [5, 8, 11] | 384 |
-| X | DINOv3 ViT-Small+ | [5, 8, 11] | 384 |
-
-这些索引是 Python 配置中的层索引，不应在没有核对具体实现时直接将其称为自然语言中的第几层。
-
-每个被选中的 ViT 特征先从 Token 序列还原成二维特征图，再通过双线性插值形成不同尺度：
+每个选中的 Block 都输出：
 
 $$
-F_{\text{ViT}}^{(i)}
-\in\mathbb{R}^{B\times D\times40\times40}
+[B,1600,384]
+$$
+
+其中：
+
+- B：Batch Size。
+- 1600：$40\times40$ 个 Patch。
+- 384：每个 Patch 的特征维度。
+
+接下来需要将序列重新恢复成二维特征图：
+
+$$
+[B,1600,384]
+\rightarrow
+[B,384,1600]
+$$
+
+再 reshape：
+
+$$
+[B,384,40,40]
+$$
+
+所以三个中间层最初的空间特征尺寸都相同：
+
+| Block | Token Shape | 还原后的 Feature Map |
+|---|---|---|
+| Block 6 | $[B,1600,384]$ | $[B,384,40,40]$ |
+| Block 9 | $[B,1600,384]$ | $[B,384,40,40]$ |
+| Block 12 | $[B,1600,384]$ | $[B,384,40,40]$ |
+
+注意：它们的空间尺寸相同，但特征语义来自不同深度的 Transformer Block。
+
+### 4.4 DINOv3 Backbone 是否冻结？
+
+DEIMv2-L 配置明确写了：
+
+~~~yaml
+finetune: True
+~~~
+
+源码只有在 finetune=False 时才会执行：
+
+~~~python
+self.dinov3.eval()
+self.dinov3.requires_grad_(False)
+~~~
+
+因此，L/X 的 DINOv3 Backbone 默认参与微调，不是固定不动的特征提取器。
+
+S/M 配置没有显式写 finetune，使用 DINOv3STAs 的默认值 True，同样会参与训练。
+
+这意味着训练时，梯度不仅更新 STA、Encoder 和 Decoder，也会更新 DINOv3 Backbone 的可训练参数。
+
+---
+
+## 5. Spatial Tuning Adapter（STA）：如何把 ViT 单尺度特征变成多尺度特征？
+
+### 5.1 为什么需要 STA？
+
+DINOv3 ViT-Small 的 Patch Size 为 16，因此原生空间特征为：
+
+$$
+[B,384,40,40]
+$$
+
+相对于 $640\times640$ 的输入，它的输出步长为 16。
+
+但目标检测器通常需要不同分辨率的特征：
+
+- P3/8：更高分辨率，适合小目标。
+- P4/16：中等分辨率。
+- P5/32：较低分辨率，适合较大目标。
+
+如果只把 ViT 最后一层特征送给检测头，就缺少不同层级的空间表示。
+
+STA 的设计是：
+
+1. 从 DINOv3 的多个 Block 提取语义特征。
+2. 通过双线性插值，将这些特征调整到不同空间尺度。
+3. 同时使用一个轻量 CNN 分支，从原始图片提取局部空间细节。
+4. 将语义特征与局部细节特征融合。
+5. 通过 $1\times1$ 卷积统一通道数。
+
+整体结构：
+
+![DINOv3 与 STA 的双路径特征融合](./assets/deimv2-sta.svg)
+
+### 5.2 语义路径：从三个 Block 构造三个尺度
+
+三个 Block 的原始输出均为：
+
+$$
+[B,384,40,40]
+$$
+
+STA 根据特征层级进行双线性插值。
+
+第一路：
+
+$$
+[B,384,40,40]
+\rightarrow
+[B,384,80,80]
+$$
+
+第二路：
+
+$$
+[B,384,40,40]
+\rightarrow
+[B,384,40,40]
+$$
+
+第三路：
+
+$$
+[B,384,40,40]
+\rightarrow
+[B,384,20,20]
+$$
+
+最终得到：
+
+| 语义特征 | Shape | Stride |
+|---|---|---:|
+| Semantic P3 | $[B,384,80,80]$ | 8 |
+| Semantic P4 | $[B,384,40,40]$ | 16 |
+| Semantic P5 | $[B,384,20,20]$ | 32 |
+
+这里的双线性插值本身没有可学习参数。
+
+但要注意：**无参数的是 Resize 操作，不是整个 STA。** STA 中的 CNN、通道投影卷积和归一化层都是可学习模块。
+
+### 5.3 空间细节路径：Spatial Prior Module
+
+只对 ViT 特征进行插值，并不能凭空恢复已经丢失的局部细节。
+
+因此，STA 还设计了一条从原始 RGB 图片出发的轻量 CNN 分支。
+
+输入：
+
+$$
+X:[B,3,640,640]
+$$
+
+L 配置：
+
+$$
+conv\_inplane=32
+$$
+
+#### 第一步：Stem
+
+先经过一个 $3\times3$、Stride=2 的卷积：
+
+$$
+[B,3,640,640]
+\rightarrow
+[B,32,320,320]
+$$
+
+然后经过 SyncBatchNorm、GELU 和 $3\times3$、Stride=2 的 MaxPool：
+
+$$
+[B,32,320,320]
+\rightarrow
+[B,32,160,160]
+$$
+
+这一步得到 1/4 尺度的中间特征，但它不会直接作为最终输出。
+
+#### 第二步：Conv2，生成 1/8 特征
+
+Conv2 使用 $3\times3$、Stride=2：
+
+$$
+[B,32,160,160]
+\rightarrow
+[B,64,80,80]
+$$
+
+这里通道数从 32 变为：
+
+$$
+2\times32=64
+$$
+
+#### 第三步：Conv3，生成 1/16 特征
+
+Conv3 再次下采样：
+
+$$
+[B,64,80,80]
+\rightarrow
+[B,128,40,40]
+$$
+
+通道数为：
+
+$$
+4\times32=128
+$$
+
+#### 第四步：Conv4，生成 1/32 特征
+
+Conv4：
+
+$$
+[B,128,40,40]
+\rightarrow
+[B,128,20,20]
+$$
+
+因此，Spatial Prior Module 最终返回：
+
+| 输出 | Shape | Stride |
+|---|---|---:|
+| Detail P3 | $[B,64,80,80]$ | 8 |
+| Detail P4 | $[B,128,40,40]$ | 16 |
+| Detail P5 | $[B,128,20,20]$ | 32 |
+
+可以看到，这条 CNN 路径不负责提供最强的全局语义，而是补充高分辨率的边缘、纹理和局部空间结构。
+
+### 5.4 Bi-Fusion：语义特征与细节特征如何融合？
+
+现在有两组特征：
+
+**DINOv3 语义特征：**
+
+- $[B,384,80,80]$
+- $[B,384,40,40]$
+- $[B,384,20,20]$
+
+**CNN 细节特征：**
+
+- $[B,64,80,80]$
+- $[B,128,40,40]$
+- $[B,128,20,20]$
+
+同尺度特征先沿 Channel 维度拼接。
+
+P3：
+
+$$
+Concat:
+[B,384+64,80,80]
 $$
 
 $$
-\begin{aligned}
-F_{\text{sem}}^{1/8} &= \operatorname{Resize}(F_{\text{ViT}}^{(i_1)},80,80)\\
-F_{\text{sem}}^{1/16} &= \operatorname{Resize}(F_{\text{ViT}}^{(i_2)},40,40)\\
-F_{\text{sem}}^{1/32} &= \operatorname{Resize}(F_{\text{ViT}}^{(i_3)},20,20)
-\end{aligned}
+[B,448,80,80]
 $$
 
-这里不是将同一层特征复制三份，而是分别使用不同深度的 Transformer 特征，再调整空间分辨率。
+P4：
 
-### 3.4 空间细节路径：Spatial Prior Module
+$$
+[B,384+128,40,40]
+=
+[B,512,40,40]
+$$
 
-官方代码中的 SpatialPriorModulev2 是一个轻量 CNN，直接处理原始输入图像。
+P5：
 
-以默认 inplanes=16 为例：
+$$
+[B,384+128,20,20]
+=
+[B,512,20,20]
+$$
 
-| 操作 | 空间尺寸（输入 640） | 输出通道 |
+随后分别使用 $1\times1$ 卷积，将通道数投影到 224，并经过 SyncBatchNorm：
+
+$$
+P_3:[B,224,80,80]
+$$
+
+$$
+P_4:[B,224,40,40]
+$$
+
+$$
+P_5:[B,224,20,20]
+$$
+
+源码中这一过程对应：
+
+~~~python
+fused_feats.append(
+    torch.cat([sem_feat, detail_feat], dim=1)
+)
+
+c2 = self.norms[0](self.convs[0](fused_feats[0]))
+c3 = self.norms[1](self.convs[1](fused_feats[1]))
+c4 = self.norms[2](self.convs[2](fused_feats[2]))
+~~~
+
+论文把语义和局部细节的融合概括为 Bi-Fusion。实际源码中的关键操作是同尺度 Concat，再使用 $1\times1$ Conv + SyncBatchNorm 进行通道融合。
+
+### 5.5 STA 到底解决了什么问题？
+
+STA 的两条路径各自提供不同信息：
+
+| 路径 | 输入 | 主要作用 |
+|---|---|---|
+| DINOv3 | 多个 ViT Block 的 Patch 特征 | 提供较强的语义表达 |
+| Spatial Prior | 原始 RGB 图片 | 提取局部结构和细节 |
+| Bi-Fusion | 两路同尺度特征 | 将语义与空间细节映射到统一特征空间 |
+
+它不是简单地把一张 $40\times40$ 的特征图放大成 $80\times80$，而是同时引入了真正从原图提取的高分辨率局部特征。
+
+但 STA 仍然不能保证恢复所有小目标信息。原始 ViT Patch 已经将 $16\times16$ 的图像区域映射为一个 Token，插值不会创造新的原始像素信息。CNN 细节路径可以补充信息，但是否足够仍然取决于目标尺寸、输入分辨率和训练数据。
+
+---
+
+## 6. HGNetv2：Nano、Pico、Femto、Atto 的轻量 Backbone 路线
+
+### 6.1 为什么 DEIMv2 需要第二条 Backbone 路线？
+
+DINOv3 适合追求更强语义表达的模型，但并不是所有部署场景都能承受 ViT 的计算和显存开销。
+
+例如：
+
+- 手机端。
+- 低功耗嵌入式设备。
+- 资源受限的边缘设备。
+- 对模型体积和延迟要求特别严格的系统。
+
+因此，DEIMv2 还提供了 Nano、Pico、Femto、Atto 四种轻量级模型。
+
+这些模型使用 HGNetv2 系列，而不是 DINOv3。
+
+### 6.2 Nano：HGNetv2-B0 + HybridEncoder
+
+Nano 使用 HGNetv2-B0，并从 Backbone 中取两个输出：
+
+| 输出 | Backbone 通道 | Stride |
 |---|---:|---:|
-| Conv 3×3，Stride 2 | 320×320 | 16 |
-| MaxPool 3×3，Stride 2 | 160×160 | 16 |
-| Conv 3×3，Stride 2 | 80×80 | 32 |
-| Conv 3×3，Stride 2 | 40×40 | 64 |
-| Conv 3×3，Stride 2 | 20×20 | 64 |
+| Feature 1 | 512 | 16 |
+| Feature 2 | 1024 | 32 |
 
-最终返回：
+以 $640\times640$ 输入为例：
 
 $$
-F_{\text{detail}}=
-\{F_d^{1/8},F_d^{1/16},F_d^{1/32}\}
+F_{16}:[B,512,40,40]
 $$
 
-对应形状为：
-
 $$
-\begin{aligned}
-F_d^{1/8}&\in\mathbb{R}^{B\times32\times80\times80}\\
-F_d^{1/16}&\in\mathbb{R}^{B\times64\times40\times40}\\
-F_d^{1/32}&\in\mathbb{R}^{B\times64\times20\times20}
-\end{aligned}
+F_{32}:[B,1024,20,20]
 $$
 
-L 和 X 使用更大的 conv_inplane，因此细节分支的通道数也会相应变化。
-
-### 3.5 Bi-Fusion：语义与细节如何融合？
-
-将相同尺度的语义特征与细节特征在通道维度拼接：
+然后通过 HybridEncoder 将两个尺度的特征投影到 128 维：
 
 $$
-F_{\text{cat}}^s=
-\operatorname{Concat}(F_{\text{sem}}^s,F_{\text{detail}}^s)
+[B,128,40,40]
 $$
 
-再使用 1×1 卷积投影到检测网络需要的通道数：
-
 $$
-F_{\text{out}}^s=
-\operatorname{Norm}(\operatorname{Conv}_{1\times1}(F_{\text{cat}}^s))
+[B,128,20,20]
 $$
 
-例如 S 模型的隐藏维度为 192，默认 conv_inplane=16：
+Nano 仍然使用 HybridEncoder，只是它的输入尺度数量从三个变为两个。
 
-- 1/8 尺度拼接通道数：$192+32=224$。
-- 1/16 尺度拼接通道数：$192+64=256$。
-- 1/32 尺度拼接通道数：$192+64=256$。
+### 6.3 Pico、Femto、Atto：裁剪 HGNetv2 + LiteEncoder
 
-每个尺度再经过独立的 1×1 Conv 和 SyncBatchNorm，输出 192 通道。
+这三个模型进一步缩小 Backbone：
 
-**STA 的本质不是简单地把 ViT 特征上采样，而是将高层语义特征与从原始图像提取的局部细节结合。** 这也是它区别于仅使用 Feature Pyramid Upsampling 的关键。
+- Pico：保留 HGNetv2-Pico 的主要阶段，输出到 1/16。
+- Femto：进一步减少 Pico 最后阶段的 Block 数量。
+- Atto：进一步缩小最后阶段的通道数。
 
-论文 Fig.2 中 Bi-Fusion 小图里的 Bilinear 对应语义特征的双线性插值；官方代码在融合前通过 `F.interpolate(..., mode="bilinear")` 调整 ViT 特征的空间尺寸。它不是一个额外的可学习 Bilinear Layer。之后才将插值后的语义特征与 CNN 细节特征拼接，并通过 1×1 Conv 投影。
+它们只提供一个主要的 1/16 特征，然后由 LiteEncoder 生成 1/32 特征。
 
-但上采样不会凭空恢复 ViT Patch Embedding 之前已经丢失的细节。STA 的 CNN 分支能够补充原图局部信息，却不能保证极小目标一定被保留；后面会结合实验结果讨论这一点。
+以 Pico 为例，输入 $640\times640$：
 
-### 3.6 S/M 与 L/X 的预训练差异
+$$
+F_{16}:[B,512,40,40]
+$$
 
-| 规格 | Backbone 初始化来源 | 训练方式 |
-|---|---|---|
-| S | 从 DINOv3 ViT-Small 蒸馏得到的 ViT-Tiny | 在检测训练中微调 |
-| M | 从 DINOv3 ViT-Small 蒸馏得到的 ViT-Tiny+ | 在检测训练中微调 |
-| L | 官方 DINOv3 ViT-Small 预训练权重 | 在检测训练中微调 |
-| X | 官方 DINOv3 ViT-Small+ 预训练权重 | 在检测训练中微调 |
+LiteEncoder 先投影到 112 通道：
 
-论文说明了 Tiny/Tiny+ 的蒸馏来源，但没有在 DEIMv2 论文中完整公开这两套蒸馏模型的训练数据、损失配置和全部蒸馏细节。因此不能仅凭 DEIMv2 检测论文推导出完整的 Tiny 蒸馏训练方案。
+$$
+[B,112,40,40]
+$$
 
-## 四、HGNetv2 轻量路线与 Encoder
+再通过 AvgPool + Conv 生成 1/32 特征：
 
-不是所有模型都使用 STA。Nano、Pico、Femto、Atto 采用 CNN Backbone，之后根据特征层数选择不同 Encoder。
+$$
+[B,112,20,20]
+$$
 
-### 4.1 Nano：HGNetv2-B0 + HybridEncoder
+因此，LiteEncoder 最终输出两个尺度：
 
-Nano 使用 HGNetv2-B0，取两个尺度的 Backbone 输出：
+- 1/16：$[B,112,40,40]$
+- 1/32：$[B,112,20,20]$
 
-- 1/16 特征：40×40。
-- 1/32 特征：20×20。
+Femto 使用 96 通道、输入 416；Atto 使用 64 通道、输入 320。
 
-随后通过 HybridEncoder 进行特征交互与融合。
+### 6.4 LiteEncoder 中的 GAP Fusion
 
-### 4.2 Pico、Femto、Atto：裁剪 HGNetv2 + LiteEncoder
+LiteEncoder 中有一个 GAP_Fusion 模块。
 
-这三个模型只从 Backbone 获取一个主要的 1/16 特征。LiteEncoder 先统一通道，再下采样生成 1/32 特征。
+它首先执行 Global Average Pooling：
 
-~~~mermaid
-flowchart TD
-    A["HGNetv2 单尺度输出：1/16"] --> B["1×1 Conv 通道投影"]
-    B --> C["AvgPool + Conv 下采样"]
-    C --> D["1/32 特征"]
-    D --> E["GAP Fusion"]
-    B --> F["1/16 特征"]
-    E --> G["FPN：上采样并融合"]
-    F --> G
-    G --> H["PAN：下采样并融合"]
-    H --> I["输出 1/16、1/32 特征"]
+$$
+GAP(X)\in\mathbb{R}^{B\times C\times1\times1}
+$$
+
+然后与原特征相加：
+
+$$
+X'=X+GAP(X)
+$$
+
+最后使用 $1\times1$ Conv + Norm 处理。
+
+这里的全局平均池化结果会广播到每个空间位置，使特征能够获得全局上下文信息。
+
+需要特别区分：
+
+- STA 的 Bi-Fusion：融合 DINOv3 语义特征与 CNN 局部细节特征。
+- LiteEncoder 的 GAP_Fusion：对下采样后的特征加入全局平均池化信息。
+
+两者不是同一个模块，也不是同一种融合操作。
+
+---
+
+## 7. Encoder：HybridEncoder 如何进行多尺度特征融合？
+
+### 7.1 为什么需要 HybridEncoder？
+
+经过 Backbone 和 STA 后，模型已经有多个尺度的特征。
+
+但这些特征仍然需要进一步处理：
+
+- 同一尺度内部的空间位置需要交互。
+- 不同尺度之间需要交换语义和定位信息。
+- 最终输出需要适合 Decoder 使用的统一通道维度。
+
+DEIMv2 的主力 DINOv3 路线和 Nano 使用 HybridEncoder。
+
+它可以分为两部分：
+
+1. Intra-scale Feature Interaction：同一尺度内部的特征交互。
+2. Cross-scale Feature Fusion：不同尺度之间的特征融合。
+
+### 7.2 先看 L 模型的输入
+
+STA 输出：
+
+$$
+P_3:[B,224,80,80]
+$$
+
+$$
+P_4:[B,224,40,40]
+$$
+
+$$
+P_5:[B,224,20,20]
+$$
+
+HybridEncoder 的配置：
+
+~~~yaml
+HybridEncoder:
+  in_channels: [224, 224, 224]
+  hidden_dim: 224
+  dim_feedforward: 896
+  use_encoder_idx: [2]
+  num_encoder_layers: 1
+  nhead: 8
+  version: deim
+  csp_type: csp2
+  fuse_op: sum
 ~~~
 
-LiteEncoder 的关键操作包括：
+由于输入和隐藏维度都是 224，所以 Input Projection 对这三个特征使用 Identity，不需要额外改变通道数。
 
-1. input_proj：通过 1×1 Conv 将输入通道统一到 hidden_dim。
-2. down_sample1：通过 AvgPool、1×1 Conv 和归一化生成较低分辨率特征。
-3. GAP_Fusion：对特征做 Global Average Pooling，将全局信息加回原特征，再通过卷积处理。
-4. FPN 路径：将 1/32 特征上采样，与 1/16 特征相加，再经过 RepNCSPELAN 模块。
-5. PAN 路径：将融合后的高分辨率特征下采样，与低分辨率特征融合。
+### 7.3 为什么只对 P5 使用 Transformer Encoder？
 
-LiteEncoder 不包含与三尺度 ViT 路线相同的 Transformer Encoder 全局交互结构，目的是降低极轻量模型的计算开销。
+配置：
 
-### 4.3 HybridEncoder：先做尺度内交互，再做跨尺度融合
+~~~yaml
+use_encoder_idx: [2]
+num_encoder_layers: 1
+~~~
 
-HybridEncoder 主要由两部分组成：
+索引 2 对应第三个特征，也就是 P5/32。
 
-- Intra-scale Feature Interaction：在选定尺度内通过 Transformer Encoder 进行全局信息交互。
-- Cross-scale Feature Fusion：通过 FPN/PAN 风格的 CNN 路径融合不同尺度。
-
-对于 ViT 路线，输入为：
+P5 的 Shape：
 
 $$
-\{F_3,F_4,F_5\}
+[B,224,20,20]
 $$
 
-其形状以 S 模型、640 输入为例：
+Flatten 后：
 
 $$
-\begin{aligned}
-F_3&\in\mathbb{R}^{B\times192\times80\times80}\\
-F_4&\in\mathbb{R}^{B\times192\times40\times40}\\
-F_5&\in\mathbb{R}^{B\times192\times20\times20}
-\end{aligned}
+[B,400,224]
 $$
 
-当前配置的 use_encoder_idx=[2]，表示只对第三个尺度，也就是 1/32 特征执行 Transformer Encoder。该尺度会被展平为 Token 序列，并加入 2D Sin-Cos Position Embedding：
+再加入二维 Sine-Cosine Position Embedding，送入一个 Transformer Encoder Layer。
+
+配置中：
+
+- Attention Heads：8。
+- Head Dimension：$224/8=28$。
+- FFN Dimension：896。
+- Activation：GELU。
+- Encoder Layers：1。
+
+这里的 Transformer Encoder 只对 400 个 Token 做全局交互，而不是对 P3 的 6400 个 Token 做全局 Attention。
+
+这样可以在获得高层全局语义交互的同时，控制计算成本。
+
+### 7.4 FPN：自顶向下融合
+
+完成 P5 的尺度内交互后，开始跨尺度融合。
+
+首先将 P5 经过 Lateral Conv，再上采样 2 倍：
 
 $$
-X_5\in\mathbb{R}^{B\times400\times192}
+[B,224,20,20]
+\rightarrow
+[B,224,40,40]
 $$
 
-经过 Transformer Encoder 后再还原为二维特征图。
+与 P4 逐元素相加：
 
-随后执行：
+$$
+F_4=Up(P_5)+P_4
+$$
 
-- **Top-down FPN**：从高层向低层逐级上采样并融合。
-- **Bottom-up PAN**：从低层向高层逐级下采样并融合。
+得到：
 
-DEIMv2 的 ViT 配置使用 fuse_op=sum，即同尺度特征相加，而不是通道拼接。version=deim 对应代码中的 RepNCSPELAN5 融合模块。
+$$
+[B,224,40,40]
+$$
 
-Nano 的 HybridEncoder 使用两尺度输入，并只在第二个尺度上进行 Transformer Encoder 交互。
+然后经过 RepNCSPELAN5 进行特征处理。
 
-### 4.4 为什么要分成 HybridEncoder 和 LiteEncoder？
+接着继续上采样：
 
-| 比较 | HybridEncoder | LiteEncoder |
+$$
+[B,224,40,40]
+\rightarrow
+[B,224,80,80]
+$$
+
+与 P3 相加：
+
+$$
+F_3=Up(F_4)+P_3
+$$
+
+再经过 RepNCSPELAN5。
+
+这就是 FPN 的自顶向下路径：将深层语义信息传递给高分辨率特征。
+
+### 7.5 PAN：自底向上融合
+
+FPN 得到高分辨率特征后，HybridEncoder 再增加自底向上的路径。
+
+先对 FPN 输出的 P3 特征进行下采样：
+
+$$
+[B,224,80,80]
+\rightarrow
+[B,224,40,40]
+$$
+
+与 FPN 中的 P4 特征相加，再经过 RepNCSPELAN5。
+
+然后继续下采样：
+
+$$
+[B,224,40,40]
+\rightarrow
+[B,224,20,20]
+$$
+
+与原有 P5 特征相加，再经过 RepNCSPELAN5。
+
+整体结构：
+
+![HybridEncoder 中的 FPN 与 PAN 特征融合](./assets/deimv2-encoder.svg)
+
+### 7.6 这里的 FPN + PAN 为什么使用 Add，而不是 Concat？
+
+HybridEncoder 的配置中：
+
+~~~yaml
+fuse_op: sum
+~~~
+
+因此两路特征使用逐元素相加：
+
+$$
+F=A+B
+$$
+
+这要求两路特征的 Batch、Channel、Height、Width 全部相同。
+
+例如：
+
+$$
+A:[B,224,40,40]
+$$
+
+$$
+B:[B,224,40,40]
+$$
+
+相加后仍然是：
+
+$$
+F:[B,224,40,40]
+$$
+
+这与很多 YOLO Neck 中常见的 Concat 不同。
+
+Concat 会让通道数增加，而 Add 不会增加通道数。
+
+所以不能只看到 FPN + PAN 就认为它一定使用 Concat。实际融合方式要以对应模型的源码和配置为准。
+
+### 7.7 RepNCSPELAN5 在这里做什么？
+
+HybridEncoder 的 DEIM 版本使用 RepNCSPELAN5。
+
+可以把它理解为一个 CSP + ELAN 风格的特征处理模块：
+
+1. 使用 $1\times1$ Conv 调整输入通道。
+2. 将特征沿 Channel 维度拆分成两个分支。
+3. 一个分支保留较直接的信息路径。
+4. 另一个分支经过多个 CSPLayer2 / VGGBlock 进行特征提取。
+5. 将不同阶段的特征 Concat。
+6. 再使用 $1\times1$ Conv 融合为目标通道数。
+
+它的作用不是改变特征图的空间分辨率，而是在已经融合的特征上进行进一步的特征提取。
+
+对于 L 模型，最终仍然得到：
+
+| 输出 | Shape | Stride |
+|---|---|---:|
+| P3 | $[B,224,80,80]$ | 8 |
+| P4 | $[B,224,40,40]$ | 16 |
+| P5 | $[B,224,20,20]$ | 32 |
+
+### 7.8 LiteEncoder 与 HybridEncoder 的区别
+
+| 对比项 | HybridEncoder | LiteEncoder |
 |---|---|---|
-| 典型模型 | S/M/L/X、Nano | Pico/Femto/Atto |
-| 输入尺度 | 2 或 3 个 | 1 个 |
-| Transformer Encoder | 有，作用于指定尺度 | 无 |
-| 多尺度融合 | FPN + PAN | 下采样 + GAP Fusion + FPN/PAN |
-| 主要目标 | 保留较强特征表达能力 | 降低参数量和计算量 |
+| 主要用途 | DINOv3 S/M/L/X、HGNetv2 Nano | Pico、Femto、Atto |
+| 输入尺度 | 2 或 3 个尺度 | 1 个尺度 |
+| Transformer Encoder | 有，按配置选择尺度 | 没有 |
+| 多尺度生成 | Backbone/STA 已提供多尺度 | 从单尺度下采样生成第二尺度 |
+| 跨尺度融合 | FPN + PAN | 简化的 FPN + PAN |
+| 主要融合 | Sum 或配置指定方式 | Sum |
+| 复杂度 | 相对更高 | 更轻量 |
 
-## 五、DEIM Transformer Decoder：从候选位置到最终检测框
+---
 
-Encoder 输出多尺度特征后，Decoder 需要从中选出一组候选位置，并逐层细化它们。
+## 8. Multi-scale Features：多尺度特征如何展平成 Memory？
 
-### 5.1 多尺度特征展平
+### 8.1 为什么要 Flatten？
 
-以 S 模型为例，输入 Decoder 的特征图尺寸为：
-
-- 1/8：80×80，共 6400 个位置。
-- 1/16：40×40，共 1600 个位置。
-- 1/32：20×20，共 400 个位置。
-
-合计：
+HybridEncoder 输出的是二维特征图：
 
 $$
-L=80^2+40^2+20^2=8400
-$$
-
-经过通道投影和展平后：
-
-$$
-Memory\in\mathbb{R}^{B\times8400\times192}
-$$
-
-Nano/Pico/Femto/Atto 使用两尺度输入，Token 数量和隐藏维度则根据配置变化。
-
-### 5.2 Anchor Generation：为每个空间位置生成初始参考框
-
-DEIMv2 沿用 RT-DETR/D-FINE 一类的 Anchor 初始化思路。
-
-对每个特征层的空间位置 $(x,y)$，生成归一化中心坐标：
-
-$$
-c_x=\frac{x+0.5}{W},\qquad
-c_y=\frac{y+0.5}{H}
-$$
-
-初始宽高根据尺度设置：
-
-$$
-w_l=h_l=0.05\times2^l
-$$
-
-其中 $l$ 表示特征层级。
-
-将 Anchor 转换到未激活空间，供后续 MLP 进行预测修正。超出有效范围的 Anchor 会通过 valid_mask 排除。
-
-### 5.3 Query Selection：如何选出 Decoder 的初始 Query？
-
-每个 Encoder 空间位置都经过分类 Head，得到类别分数：
-
-$$
-S_{\text{enc}}\in\mathbb{R}^{B\times L\times C}
-$$
-
-默认 query_select_method=default，代码对每个空间位置取最大类别分数，再选取 Top-K：
-
-$$
-I_{\text{topk}}=
-\operatorname{TopK}\left(\max_c S_{\text{enc}}(l,c)\right)
-$$
-
-对于选中的位置：
-
-1. 提取对应的 Encoder 特征，作为 Query Content。
-2. 使用 Encoder Box Head 对 Anchor 进行修正，形成初始参考框。
-3. 将 Query Content 和参考框送入 Decoder。
-
-默认 learn_query_content=False，因此 Query Content 来自被选中的 Encoder 特征，而不是单独的一组随机或固定可学习 Query Embedding。
-
-以 S 模型为例：
-
-$$
-Q_{\text{content}}\in\mathbb{R}^{B\times300\times192}
+P_3:[B,224,80,80]
 $$
 
 $$
-R_{\text{init}}\in\mathbb{R}^{B\times300\times4}
+P_4:[B,224,40,40]
 $$
 
-这一步使 Decoder 一开始就获得了具有一定分类置信度和空间定位信息的候选目标。
-
-### 5.4 Denoising Query：训练时额外加入带噪声的 GT
-
-DEIMv2 的配置包含：
-
-- num_denoising=100
-- label_noise_ratio=0.5
-- box_noise_scale=1.0
-
-训练阶段，从 GT 类别和框生成带噪声的正、负去噪 Query：
-
 $$
-GT\xrightarrow{\text{加噪}}Noisy\ GT
+P_5:[B,224,20,20]
 $$
 
-Decoder 需要从带噪声的类别和位置中恢复真实 GT。
+Transformer Decoder 的 Cross-Attention 需要读取一组特征序列，因此要先把每个尺度的二维空间展平。
 
-代码通过 Attention Mask 限制普通匹配 Query 与去噪 Query 之间的信息泄漏，并对不同去噪组之间进行隔离。
+P3：
 
-这里的 num_denoising=100 是配置参数，实际生成的去噪 Query 数量会根据一个 Batch 中的最大 GT 数量和分组数计算，不应简单理解为每张图片永远额外增加 100 个 Query。
+$$
+[B,224,80,80]
+\rightarrow
+[B,6400,224]
+$$
 
-**Denoising Query 只在训练时使用，推理时不会加入。**
+P4：
 
-### 5.5 Decoder Layer 的内部结构
+$$
+[B,224,40,40]
+\rightarrow
+[B,1600,224]
+$$
 
-DEIMv2 的 Decoder Layer 主要包含：
+P5：
+
+$$
+[B,224,20,20]
+\rightarrow
+[B,400,224]
+$$
+
+### 8.2 三个尺度拼接
+
+沿 Token 维度拼接：
+
+$$
+N=6400+1600+400=8400
+$$
+
+最终：
+
+$$
+Memory\in\mathbb{R}^{B\times8400\times224}
+$$
+
+单张图片：
+
+$$
+Memory:[1,8400,224]
+$$
+
+同时保存每个尺度的空间尺寸：
+
+$$
+spatial\_shapes=
+[(80,80),(40,40),(20,20)]
+$$
+
+这些信息后续会用于 Multi-Scale Deformable Attention，将展平后的 Token 重新映射回对应的二维特征图。
+
+### 8.3 8400 个 Token 分别代表什么？
+
+| 来源 | 空间位置数量 | 每个 Token 的维度 |
+|---|---:|---:|
+| P3/8 | 6400 | 224 |
+| P4/16 | 1600 | 224 |
+| P5/32 | 400 | 224 |
+| 合计 | 8400 | 224 |
+
+所以：
+
+$$
+Memory:[B,8400,224]
+$$
+
+这里的 8400 不是 Query 数量，而是 Encoder 输出的多尺度空间 Token 总数。
+
+后面会从这 8400 个位置中选出 300 个 Query。
+
+---
+
+## 9. Anchor Generation 与 Query Selection：300 个 Query 从哪里来？
+
+### 9.1 原始 DETR 的 Query 与 DEIMv2 有什么不同？
+
+原始 DETR 使用固定数量的可学习 Query Embedding。
+
+DEIMv2 默认：
+
+~~~yaml
+learn_query_content: False
+query_select_method: default
+num_queries: 300
+~~~
+
+它不是直接从一个可学习 Embedding 表中取 300 个 Query Content，而是：
+
+1. 为多尺度特征图上的每个位置生成一个初始参考框。
+2. 让 Encoder 为所有位置预测类别分数和框修正量。
+3. 按分类分数选出 Top-K 位置。
+4. 将对应的 Encoder Memory 特征作为 Decoder Query Content。
+5. 将对应的预测框作为 Decoder 的初始参考位置。
+
+因此，DEIMv2 的 Query 来自 Encoder 的候选预测，而不是随机初始化的 300 个可学习 Query Content。
+
+### 9.2 Anchor Generation：为每个特征位置生成参考框
+
+对于每个特征层，首先生成归一化网格中心点。
+
+对于特征图中的位置 $(i,j)$：
+
+$$
+c_x=\frac{j+0.5}{W}
+$$
+
+$$
+c_y=\frac{i+0.5}{H}
+$$
+
+再为不同尺度设置不同的初始宽高：
+
+$$
+w=h=0.05\times2^l
+$$
+
+其中 $l$ 是特征层级：
+
+| 层级 | Feature | 初始宽高 |
+|---|---|---:|
+| 0 | P3/8 | 0.05 |
+| 1 | P4/16 | 0.10 |
+| 2 | P5/32 | 0.20 |
+
+所以每个空间位置对应一个四维参考框：
+
+$$
+a_{ij}=(c_x,c_y,w,h)
+$$
+
+对于 L 模型，三个尺度总共有 8400 个参考框：
+
+$$
+A:[B,8400,4]
+$$
+
+接下来使用 inverse sigmoid 将参考框转换为未激活空间：
+
+$$
+A_{unact}=\log\frac{A}{1-A}
+$$
+
+这样可以方便后续通过加法预测框修正量。
+
+注意：这里的 Anchor 是每个特征网格位置对应的参考框，不是 YOLO 中每个位置预设多种宽高比的 Anchor Templates。
+
+### 9.3 Encoder 对 8400 个位置进行预测
+
+Encoder Memory：
+
+$$
+[B,8400,224]
+$$
+
+经过分类头：
+
+$$
+enc\_score\_head:
+[B,8400,224]
+\rightarrow
+[B,8400,80]
+$$
+
+这里的 80 是 COCO 类别数量。
+
+经过 Bounding Box Head：
+
+$$
+enc\_bbox\_head:
+[B,8400,224]
+\rightarrow
+[B,8400,4]
+$$
+
+预测框修正量与 Anchor 相加：
+
+$$
+B_{enc}=enc\_bbox\_head(Memory)+A_{unact}
+$$
+
+所以 Encoder 为 8400 个空间位置都生成了分类和框预测。
+
+### 9.4 Query Selection：如何选出 Top-300？
+
+DEIMv2-L：
+
+$$
+num\_queries=300
+$$
+
+默认 Query Selection 的逻辑是：
+
+1. 对每个位置的 80 个类别分数取最大值。
+2. 在 8400 个位置中选取分数最高的 300 个。
+3. 根据这些位置的索引，从 Memory 中取出对应特征。
+4. 同时取出对应 Anchor 和 Encoder 预测。
+
+因此：
+
+$$
+TopK\_Memory:[B,300,224]
+$$
+
+$$
+TopK\_Logits:[B,300,80]
+$$
+
+$$
+TopK\_Anchors:[B,300,4]
+$$
+
+得到初始参考框：
+
+$$
+Ref_{unact}
+=
+enc\_bbox\_head(TopK\_Memory)
++
+TopK\_Anchors
+$$
+
+默认情况下，Query Content 来自：
+
+$$
+Content=TopK\_Memory.detach()
+$$
+
+这里的 detach 意味着 Decoder 不通过这条 Query Content 路径反向传播到被选中的 Encoder Memory，但 Decoder 的 Cross-Attention 仍然会读取原始 Memory，因此 Backbone 和 Encoder 仍然能从 Cross-Attention 路径获得梯度。
+
+整体流程：
+
+![Anchor Generation 与 Top-K Query Selection](./assets/deimv2-query-selection.svg)
+
+---
+
+## 10. Denoising Query：训练时为什么要额外加入带噪声的 GT？
+
+### 10.1 Denoising Query 的目的
+
+DEIMv2 训练阶段除了正常的 300 个 Query，还会加入 Denoising Query。
+
+其思路是：
+
+1. 从真实标注中取得 GT 类别和 Bounding Box。
+2. 复制多组 GT。
+3. 对部分类别标签加入随机噪声。
+4. 对 Bounding Box 加入随机扰动。
+5. 让模型恢复原始 GT 类别和位置。
+
+这样可以让 Decoder 直接学习如何从带噪声的候选恢复正确目标，降低训练早期 Query 学习的难度。
+
+### 10.2 num_denoising=100 并不意味着实际一定只有 100 个 DN Query
+
+基础配置：
+
+~~~yaml
+num_denoising: 100
+label_noise_ratio: 0.5
+box_noise_scale: 1.0
+~~~
+
+源码会根据当前 Batch 中 GT 数量最多的图片来确定分组数量。
+
+设：
+
+- $N_{max}$：当前 Batch 中单张图片最多的 GT 数量。
+- $G$：Denoising Group 数量。
+- $N_{dn}$：实际生成的 Denoising Query 数量。
+
+源码逻辑：
+
+$$
+G=\max\left(1,\left\lfloor\frac{100}{N_{max}}\right\rfloor\right)
+$$
+
+每组包含正样本和负样本，因此：
+
+$$
+N_{dn}=2N_{max}G
+$$
+
+例如，一张图片有 6 个 GT：
+
+$$
+G=\left\lfloor\frac{100}{6}\right\rfloor=16
+$$
+
+实际 Denoising Query 数量：
+
+$$
+N_{dn}=2\times6\times16=192
+$$
+
+所以 Decoder 总 Query 数量：
+
+$$
+N_{total}=300+192=492
+$$
+
+这就是为什么不能直接把 num_denoising=100 理解为 Decoder 一定额外增加 100 个 Query。
+
+### 10.3 Label Noise：类别标签扰动
+
+源码中实际随机替换标签的概率为：
+
+$$
+p=label\_noise\_ratio\times0.5
+$$
+
+默认：
+
+$$
+p=0.5\times0.5=0.25
+$$
+
+也就是每个有效 Denoising 标签有 25% 的概率被随机替换为其他类别。
+
+### 10.4 Box Noise：Bounding Box 扰动
+
+先把 GT 从 $cxcywh$ 转换成 $xyxy$，然后根据原始宽高生成扰动幅度。
+
+随机扰动后：
+
+1. 对坐标进行裁剪，保证仍在图片范围内。
+2. 转换回 $cxcywh$。
+3. 使用 inverse sigmoid 转换到未激活空间。
+4. 作为 Denoising Query 的参考框输入。
+
+正样本和负样本组的扰动幅度不同，负样本组会采用更强的扰动。
+
+### 10.5 Attention Mask：不同 Query 之间如何隔离？
+
+训练时 Decoder 的 Self-Attention 需要使用 Attention Mask。
+
+它主要实现两种限制：
+
+- 正常 Matching Query 不能看到 Denoising Query。
+- 不同 Denoising Group 之间不能互相看到。
+
+这样可以避免正常 Query 直接读取带噪声的 GT 信息，也避免不同组之间通过注意力相互泄漏答案。
+
+![Denoising Query 的构造与 Attention Mask](./assets/deimv2-denoising.svg)
+
+### 10.6 Denoising Query 与正常 Query 的区别
+
+| 对比项 | Denoising Query | 正常 Query |
+|---|---|---|
+| 来源 | GT 复制后加噪声 | Encoder Top-K 候选 |
+| 数量 | 根据 Batch 的最大 GT 数量动态计算 | 固定为模型配置的 Query 数 |
+| 训练用途 | 恢复带噪声的类别和位置 | 通过 Hungarian Matching 匹配 GT |
+| 推理阶段 | 不存在 | 保留 |
+| 是否需要 Hungarian Matching | 不需要，已知原始 GT 对应关系 | 需要 |
+
+---
+
+## 11. Transformer Decoder：每一层具体做什么？
+
+### 11.1 DEIMv2-L Decoder 配置
+
+官方 L 配置：
+
+~~~yaml
+DEIMTransformer:
+  hidden_dim: 224
+  num_layers: 4
+  nhead: 8
+  dim_feedforward: 1792
+  num_queries: 300
+  num_levels: 3
+  num_points: [3, 6, 3]
+  reg_max: 32
+  reg_scale: 4
+  use_gateway: True
+~~~
+
+主要参数：
+
+| 参数 | 数值 | 含义 |
+|---|---:|---|
+| Hidden Dimension | 224 | 每个 Query 的特征维度 |
+| Decoder Layers | 4 | Decoder 层数 |
+| Attention Heads | 8 | Self-Attention 和 Deformable Attention 的 Head 数 |
+| Head Dimension | 28 | $224/8$ |
+| FFN Dimension | 1792 | SwiGLU 的配置中间维度 |
+| Feature Levels | 3 | P3、P4、P5 |
+| Sampling Points | [3,6,3] | 每个尺度的采样点数 |
+| Queries | 300 | 正常 Query 数量 |
+| reg_max | 32 | 每条边的离散分布区间数上限 |
+| reg_scale | 4 | 距离解码的尺度参数 |
+
+### 11.2 Decoder Layer 的整体结构
+
+![DEIMv2 Decoder Layer 内部结构](./assets/deimv2-decoder.svg)
+
+每个 Decoder Layer 主要包含：
 
 1. Query Self-Attention。
 2. Multi-Scale Deformable Cross-Attention。
-3. Gateway 或普通残差融合。
+3. Gateway 或残差融合。
 4. SwiGLU FFN。
 5. RMSNorm。
 
-~~~mermaid
-flowchart TD
-    A["Query + Query Position Embedding"] --> B["Self-Attention"]
-    B --> C["Residual + RMSNorm"]
-    C --> D["Multi-Scale Deformable Cross-Attention"]
-    E["Encoder Multi-scale Memory"] --> D
-    F["Reference Points"] --> D
-    D --> G["Gateway 或 Residual Fusion"]
-    G --> H["SwiGLU FFN"]
-    H --> I["Residual + RMSNorm"]
-    I --> J["更新后的 Query"]
-~~~
+与原始 DETR 不同，Cross-Attention 不是让每个 Query 对 8400 个 Token 做完整全局 Attention，而是围绕参考框在不同尺度上采样有限数量的特征点。
 
-#### 5.5.1 Self-Attention
+### 11.3 第一步：Query Self-Attention
 
-Self-Attention 让不同 Object Query 之间进行信息交互。
+以单张图片、6 个 GT 为例，训练时总 Query 数量为 492。
 
-假设 Query 数量为 300：
+输入：
 
 $$
-Q,K,V\in\mathbb{R}^{B\times300\times D}
+Q_{content}:[1,492,224]
 $$
 
-其注意力计算形式为：
+Query Position Embedding：
 
 $$
-Attention(Q,K,V)=
+Q_{pos}:[1,492,224]
+$$
+
+Self-Attention 的 Q、K 使用：
+
+$$
+Q=K=Q_{content}+Q_{pos}
+$$
+
+V 使用：
+
+$$
+V=Q_{content}
+$$
+
+Attention 的主要计算：
+
+$$
+Attention(Q,K,V)
+=
 Softmax\left(\frac{QK^T}{\sqrt{d}}\right)V
 $$
 
-注意力矩阵形状为：
+这里每个 Head 的维度：
 
 $$
-A\in\mathbb{R}^{B\times300\times300}
+d=28
 $$
 
-它使不同候选目标之间能够交换信息，帮助模型建模目标间的关系。
+Self-Attention 的作用是让不同 Query 之间交换信息，使模型能够建模不同目标之间的关系，减少多个 Query 预测同一个目标的倾向。
 
-#### 5.5.2 Multi-Scale Deformable Cross-Attention
+### 11.4 第二步：Multi-Scale Deformable Cross-Attention
 
-标准全局 Cross-Attention 需要让每个 Query 与所有图像位置进行注意力计算，成本较高。
+Cross-Attention 的 Query 来自 Decoder 当前层的 Query 特征。
 
-DEIMv2 使用多尺度可变形注意力。每个 Query 根据参考点预测采样偏移量和注意力权重，只在多尺度特征图上采样少量位置。
+Value 来自前面展平的多尺度 Memory。
 
-以 ViT 路线的配置为例：
+对于 L 模型：
 
-~~~yaml
-num_points: [3, 6, 3]
-num_levels: 3
-nhead: 8
-~~~
+$$
+Memory:[B,8400,224]
+$$
 
-表示每个 Attention Head 在三个特征尺度上分别使用 3、6、3 个采样点。
+它被拆成三个尺度：
 
-对于一个 Query，每个 Head 总共采样：
+- P3：6400 个位置。
+- P4：1600 个位置。
+- P5：400 个位置。
+
+然后将 Channel 维度拆成 8 个 Head：
+
+$$
+224=8\times28
+$$
+
+因此每个尺度的 Value 可以理解为：
+
+- P3：$[B,8,28,6400]$
+- P4：$[B,8,28,1600]$
+- P5：$[B,8,28,400]$
+
+对于每个 Query，每个 Head 会根据当前参考框预测采样位置和 Attention 权重。
+
+L 模型的采样点配置：
+
+$$
+num\_points=[3,6,3]
+$$
+
+表示：
+
+- P3 采样 3 个点。
+- P4 采样 6 个点。
+- P5 采样 3 个点。
+
+每个 Head 总共采样：
 
 $$
 3+6+3=12
 $$
 
-个位置，而不是遍历所有 8400 个图像 Token。
-
-采样位置由 Query 和 Reference Point 共同决定，采样特征再按照学习得到的注意力权重进行加权融合。
-
-这也是 DETR 类模型能够在保持全局多尺度信息访问能力的同时控制计算量的重要原因。
-
-#### 5.5.3 Gateway：如何融合 Cross-Attention 的输出？
-
-DEIMv2 的 Decoder 支持 use_gateway。
-
-Gateway 根据当前 Query 和 Cross-Attention 输出生成两个门控权重：
+采样偏移的 Shape 可以表示为：
 
 $$
-[g_1,g_2]=
-\sigma(W[x_1;x_2]+b)
+[B,Q,8,12,2]
 $$
 
-然后融合：
+Attention 权重：
 
 $$
-y=\operatorname{RMSNorm}(g_1\odot x_1+g_2\odot x_2)
+[B,Q,8,12]
 $$
 
-其中：
+每个采样点通过双线性插值从对应尺度的特征图中取得特征，再根据 Attention 权重进行加权求和。
 
-- $x_1$：当前 Query 特征。
-- $x_2$：Cross-Attention 输出。
-- $g_1,g_2$：学习得到的门控系数。
-
-如果关闭 Gateway，则使用普通残差相加和 RMSNorm。
-
-S/M/L/X 和 Nano 使用默认 Gateway 配置；Pico/Femto/Atto 在对应 YAML 中设置 use_gateway=False。
-
-#### 5.5.4 SwiGLU FFN
-
-DEIMv2 将传统 FFN 替换为 SwiGLU 形式：
+最终将多个 Head 的结果拼接回：
 
 $$
-\begin{aligned}
-[u,v]&=W_{12}x\\
-h&=\operatorname{SiLU}(u)\odot v\\
-FFN(x)&=W_3h
-\end{aligned}
+[B,Q,224]
 $$
 
-它通过两个并行线性投影和门控乘法增强非线性表达能力。
+这样，每个 Query 不需要读取所有 8400 个空间位置，而是根据自己的参考位置，在多尺度特征图上读取少量相关信息。
 
-官方代码中的 SwiGLUFFN 使用一个 Linear 将输入映射到两倍隐藏维度，再切分为 $u,v$，经过 SiLU 和逐元素乘法后映射回模型维度。
+### 11.5 第三步：Gateway 如何融合 Cross-Attention？
 
-#### 5.5.5 RMSNorm
-
-RMSNorm 不像 LayerNorm 那样先减去均值，而是按均方根进行归一化：
-
-$$
-\operatorname{RMSNorm}(x)=
-\frac{x}{\sqrt{\operatorname{Mean}(x^2)+\epsilon}}\odot\gamma
-$$
-
-它减少了归一化计算中的一部分操作。DEIMv2 将 RMSNorm 用于 Decoder 的多个残差子层。
-
-#### 5.5.6 共享 Query Position Embedding
-
-Decoder 根据初始参考框计算 Query Position Embedding：
-
-$$
-P_q=MLP(R_{\text{init}})
-$$
-
-论文指出，迭代过程中 Query 的位置变化相对有限，因此在 Decoder 多层之间共享同一个 Query Position Embedding，而不是每层都重新计算一套。
-
-这减少了重复计算。需要注意，参考框本身仍然会逐层更新；共享的是位置嵌入，不是固定所有层的预测框。
-
-### 5.6 D-FINE 风格的 Fine-Grained Distribution Refinement
-
-DEIMv2 的边界框回归不是简单地让 MLP 直接输出四个连续坐标，而是预测四条边的离散分布。
-
-对于每个 Query，预测：
-
-- 左边界距离 $l$。
-- 上边界距离 $t$。
-- 右边界距离 $r$。
-- 下边界距离 $b$。
-
-配置中：
+DEIMv2 默认使用 Gateway：
 
 ~~~yaml
-reg_max: 32
-reg_scale: 4
+use_gateway: True
 ~~~
 
-每条边对应 reg_max+1=33 个离散位置，因此每个 Query 的边界分布输出维度为：
+Gateway 接收两路特征：
+
+- 当前 Query 特征 $X_1$。
+- Cross-Attention 输出 $X_2$。
+
+首先拼接：
+
+$$
+G=Concat(X_1,X_2)
+$$
+
+通过 Linear 层预测两个门控向量：
+
+$$
+[g_1,g_2]=Split(\sigma(WG+b))
+$$
+
+然后进行加权融合：
+
+$$
+X'=RMSNorm(g_1\odot X_1+g_2\odot X_2)
+$$
+
+这里的 $g_1$ 和 $g_2$ 都是与隐藏维度相同的向量，而不是一个简单的标量。
+
+它允许模型动态控制保留多少原 Query 信息，以及引入多少来自图像特征的 Cross-Attention 信息。
+
+对于 Pico/Femto/Atto，配置将 use_gateway 设为 False，此时使用普通残差相加和 RMSNorm。
+
+### 11.6 第四步：SwiGLU FFN
+
+原始 Transformer 常见 FFN：
+
+$$
+FFN(x)=W_2\sigma(W_1x)
+$$
+
+DEIMv2 使用 SwiGLUFFN。
+
+源码核心逻辑：
+
+~~~python
+x12 = self.w12(x)
+x1, x2 = x12.chunk(2, dim=-1)
+hidden = F.silu(x1) * x2
+output = self.w3(hidden)
+~~~
+
+对于 DEIMv2-L：
+
+$$
+D=224
+$$
+
+配置：
+
+$$
+dim\_feedforward=1792
+$$
+
+SwiGLUFFN 的隐藏维度为：
+
+$$
+1792/2=896
+$$
+
+因此：
+
+1. 输入：$[B,Q,224]$。
+2. W12 输出：$[B,Q,1792]$。
+3. Split：两个 $[B,Q,896]$。
+4. SiLU 激活后逐元素相乘。
+5. W3 将 896 维映射回 224 维。
+
+最终输出仍然是：
+
+$$
+[B,Q,224]
+$$
+
+### 11.7 第五步：RMSNorm
+
+RMSNorm 与 LayerNorm 的区别之一是：RMSNorm 不执行减去均值的操作，而是使用均方根进行缩放。
+
+对于特征向量 $x$：
+
+$$
+RMS(x)=
+\sqrt{\frac{1}{D}\sum_{i=1}^{D}x_i^2+\epsilon}
+$$
+
+归一化结果：
+
+$$
+y=\frac{x}{RMS(x)}\odot\gamma
+$$
+
+其中 $\gamma$ 是可学习的缩放参数。
+
+它的计算相对简单，适合在 Transformer Decoder 中多次使用。
+
+### 11.8 Query Position Embedding 为什么可以跨层共享？
+
+DEIMv2 使用初始参考框：
+
+$$
+Ref:[B,Q,4]
+$$
+
+通过一个 MLP 生成 Query Position Embedding：
+
+$$
+Q_{pos}=MLP(Ref)
+$$
+
+在源码中，Query Position Embedding 在 Decoder 循环之前计算一次，然后传给每一层 Decoder。
+
+虽然每层 Decoder 都会更新参考框，但共享的 Query Position Embedding 不会在每层重新计算。
+
+论文认为，目标位置在逐层细化过程中变化通常不大，因此可以共享位置编码，减少重复计算。
+
+注意：
+
+- Query 的参考框会逐层更新。
+- Query Position Embedding 在 Decoder 层之间共享。
+- 两者不是同一个东西。
+
+---
+
+## 12. Fine-Grained Distribution Refinement（FDR）：边界框如何逐层细化？
+
+### 12.1 为什么不直接回归四个坐标？
+
+普通检测器的 Bounding Box Head 直接输出四个连续数值：
+
+$$
+(c_x,c_y,w,h)
+$$
+
+D-FINE 风格的设计则把边界框回归转化为离散分布预测。
+
+对每个 Query，模型需要预测四条边的距离分布：
+
+- Left。
+- Top。
+- Right。
+- Bottom。
+
+DEIMv2-L：
+
+$$
+reg\_max=32
+$$
+
+每条边对应：
+
+$$
+reg\_max+1=33
+$$
+
+个离散区间。
+
+四条边总共需要：
 
 $$
 4\times33=132
 $$
 
-对每条边的预测 logits 做 Softmax：
+个输出值。
+
+因此，BBox Head 输出：
 
 $$
-p_n=\operatorname{Softmax}(z)_n
+PredCorners:[B,Q,132]
 $$
 
-然后使用非均匀 Weighting Function $W(n)$ 将离散分布积分为连续距离：
+### 12.2 为什么要把回归变成分布？
+
+直接回归一个坐标值时，模型只能给出单一预测。
+
+分布回归则可以表达：
+
+- 某个距离值的可能性。
+- 相邻区间之间的不确定性。
+- 模型对不同边界位置的置信程度。
+
+模型先输出 33 个 Logits，然后通过 Softmax 得到概率分布：
 
 $$
-\hat d=\sum_{n=0}^{32}p_nW(n)
+p_i=Softmax(z)_i
 $$
 
-与均匀分桶不同，D-FINE 的 Weighting Function 使用非均匀分布，能够对中心附近和较大偏移范围进行不同粒度的表示。
-
-四个距离再结合 Reference Box 解码为 Bounding Box。
-
-Decoder 的每一层都会产生新的边界分布和预测框，并使用预测结果更新后续层的参考位置，形成迭代细化过程。
-
-### 5.7 LQE：利用边界分布估计定位质量
-
-官方 Decoder 还包含 Location Quality Estimator（LQE）。
-
-它会从四条边的预测分布中提取概率统计信息，例如每条边概率最大的若干个 Bin 及其均值，再通过小型 MLP 得到质量分数。
-
-最终将质量分数加到分类 logits：
+再通过积分得到连续距离：
 
 $$
-S_{\text{final}}=S_{\text{cls}}+S_{\text{quality}}
+d=\sum_{i=0}^{32}p_iW(i)
 $$
 
-因此，模型的分类置信度不只来自类别特征，还会参考边界分布所表达的定位质量。
+其中 $W(i)$ 是非均匀的 Weighting Function。
 
-### 5.8 Decoder 的完整输出
+### 12.3 非均匀分布区间
 
-对于 S/M/L/X，训练时通常使用 300 个 Query。Decoder 的最终输出包括：
+这里不是简单地把 0～4 均匀分成 33 份。
 
-$$
-Pred_{\text{logits}}\in\mathbb{R}^{B\times300\times C}
-$$
+源码中的 Weighting Function 使用非均匀区间，使得不同距离范围具有不同的离散间隔。
 
-$$
-Pred_{\text{boxes}}\in\mathbb{R}^{B\times300\times4}
-$$
+这样可以让分布在较小距离附近拥有更细的表达能力，同时保留较大距离范围。
 
-训练阶段还会返回：
+具体区间由：
 
-- 中间 Decoder 层辅助输出。
-- Encoder Top-K 辅助输出。
-- 初始预测输出。
-- Denoising Query 输出。
-- FDR 相关的边界分布和参考点信息。
+- reg_max
+- up
+- reg_scale
 
-这些额外输出用于训练损失计算；推理阶段不需要全部保留。
+共同决定。
 
-## 六、训练机制：Dense O2O、MAL 与 Copy-Blend
-
-DEIMv2 的训练设计很大程度上继承自 DEIM。理解这部分需要先明确 DETR 的一对一匹配。
-
-### 6.1 为什么要改进 One-to-One Matching？
-
-原始 DETR 通过 Hungarian Matching，将预测集合与 GT 集合进行一对一匹配：
+L 配置：
 
 $$
-1\ GT\leftrightarrow1\ Prediction
+reg\_max=32
 $$
 
-这保证了一个 GT 不会在训练目标中被多个预测重复负责，是端到端集合预测的重要组成部分。
-
-但一对一匹配也带来监督稀疏的问题：每张图像中的 GT 数量有限，而 Query 数量通常较多，大部分 Query 都是未匹配的背景预测。
-
-DEIM 提出 Dense O2O：
-
-**不是让一个 GT 匹配多个 Query，而是通过数据增强让一张训练图像中包含更多 GT。**
-
-例如，原图有 10 个目标，经过 Mosaic 后可能包含来自多个图像的目标。Hungarian Matching 仍然在增强后的图像上执行一对一匹配，但有效正样本数量增加了。
-
-这与 One-to-Many Matching 是不同概念。
-
-### 6.2 MAL：Matchability-Aware Loss
-
-Dense O2O 增加了匹配数量，但也会引入更多低质量匹配。如果分类损失只把所有匹配样本都当作同样质量的正样本，就可能无法合理处理这些低质量匹配。
-
-MAL 将分类监督与匹配质量联系起来。
-
-令：
-
-- $y$：类别 One-Hot 标签。
-- $IoU$：当前预测框与匹配 GT 的 IoU。
-- $p=\sigma(z)$：模型预测的分类概率。
-- $\gamma$：控制质量分数的幂次。
-
-对于匹配样本，目标分数为：
-
 $$
-t= y\cdot IoU^\gamma
+up=0.5
 $$
 
-对于未匹配类别，目标分数为 0。
+$$
+reg\_scale=4
+$$
 
-官方实现中，当 mal_alpha 未设置时，权重可以概括为：
+### 12.4 Integral：从 33 维分布得到一个连续距离
+
+对于每条边：
+
+$$
+d=\sum_{i=0}^{32}p_iW(i)
+$$
+
+四条边分别计算后：
+
+$$
+D=[d_l,d_t,d_r,d_b]
+$$
+
+因此：
+
+$$
+[B,Q,132]
+\rightarrow
+[B,Q,4]
+$$
+
+这里的 Integral 并不是普通的数值积分，而是对离散概率分布求加权期望。
+
+### 12.5 根据参考框恢复 Bounding Box
+
+Encoder Top-K 已经为每个 Query 提供初始参考框。进入 Decoder 后，第一层还会使用 Pre BBox Head 对该参考框进行一次预测修正：
+
+$
+B_{pre}=\sigma\left(Head_{pre}(H_0)+InverseSigmoid(Ref_{enc})\right)
+$
+
+然后将它 detach，作为分布回归各层共用的初始参考框：
+
+$
+Ref_0=B_{pre}.detach(),\qquad Ref_0:[B,Q,4]
+$
+
+后续每一层根据四条边的距离分布预测框的边界。
+
+可以理解为：
+
+$$
+Bbox=Decode(Ref_0,D)
+$$
+
+其中：
+
+- $Ref_0$：初始参考框。
+- $D$：四条边的预测距离。
+- Decode：根据参考框的中心和尺寸，把距离转换成最终框坐标。
+
+### 12.6 为什么是逐层 Refinement？
+
+DEIMv2 Decoder 有多层，每层都会产生新的边界分布。
+
+源码中使用上一层的预测分布作为残差累积的一部分：
+
+$$
+C_i=Head_i(H_i)+C_{i-1}
+$$
+
+这里：
+
+- $H_i$：第 i 层 Query 特征。
+- $Head_i$：第 i 层 BBox Distribution Head。
+- $C_{i-1}$：前面层累计的分布 Logits。
+
+然后通过 Integral 得到新的距离分布，并生成当前层的框。
+
+每一层更新后的参考框还会 detach 后作为下一层 Deformable Attention 的参考位置。
+
+因此要区分：
+
+- FDR 的分布预测是逐层累积细化的。
+- 下一层 Cross-Attention 使用更新后的参考框。
+- 用于分布解码的初始参考框在这一过程中保持为初始预测框。
+
+![FDR 从离散分布到 Bounding Box 的细化过程](./assets/deimv2-fdr.svg)
+
+### 12.7 LQE：Location Quality Estimator
+
+DEIMv2 还包含 LQE。
+
+它会读取四条边的预测分布，对每条边取概率最高的若干个区间，并计算统计信息。
+
+LQE 的输入来自：
+
+- 每条边 Top-4 的概率。
+- Top-4 概率的均值。
+
+四条边各形成 5 个统计量，拼接后得到 20 维特征，再通过两层 MLP（隐藏维度 64）预测一个质量分数。
+
+四条边合并后形成一个特征，再通过 MLP 预测定位质量分数。
+
+最后将该质量分数加到分类分数上。
+
+需要注意，当前源码中有注释：
+
+~~~python
+# Lqe does not affect the performance here.
+~~~
+
+因此，虽然模块存在于实现中，但不能仅凭模块名称就宣称它一定带来明显的 AP 提升。
+
+---
+
+## 13. Hungarian Matching：Query 如何与 GT 建立一对一关系？
+
+### 13.1 为什么 DEIMv2 仍然需要 Hungarian Matching？
+
+DEIMv2 仍然是端到端集合预测检测器。
+
+模型输出固定数量的 Query，但图片中真实目标数量不固定。
+
+例如：
+
+- 模型输出 300 个 Query。
+- 图片中只有 6 个 GT。
+
+训练时必须确定：
+
+- 哪 6 个 Query 分别负责这 6 个 GT？
+- 剩余 294 个 Query 应该学习什么？
+
+因此，DEIMv2 仍然使用 Hungarian Matching。
+
+### 13.2 早期训练：传统三项匹配成本
+
+在训练早期，Matcher 使用分类成本、L1 框成本和 GIoU 成本。
+
+分类成本使用 Focal 风格的匹配代价。
+
+边界框 L1 成本：
+
+$$
+C_{bbox}(i,j)=
+\|\hat b_i-b_j\|_1
+$$
+
+GIoU 成本：
+
+$$
+C_{giou}(i,j)=
+-GIoU(\hat b_i,b_j)
+$$
+
+最终：
+
+$$
+C_{ij}=
+2C_{class}
++5C_{bbox}
++2C_{giou}
+$$
+
+然后使用 Hungarian Algorithm 求解总成本最小的一对一分配。
+
+### 13.3 后期训练：切换匹配成本
+
+DEIMv2 的 Matcher 会在训练到指定 Epoch 后切换到新的匹配代价。
+
+新的成本：
+
+$$
+C_{ij}=
+-score_{ij}\times IoU_{ij}^{\alpha}
+$$
+
+默认：
+
+$$
+\alpha=4
+$$
+
+这会更强调预测框与 GT 的重叠质量，同时考虑预测类别分数。
+
+例如：
+
+| Query | Class Score | IoU | $IoU^4$ | 新匹配成本 |
+|---|---:|---:|---:|---:|
+| Q1 | 0.90 | 0.50 | 0.0625 | -0.05625 |
+| Q2 | 0.70 | 0.80 | 0.4096 | -0.28672 |
+
+虽然 Q1 的分类分数更高，但 Q2 的定位质量明显更好，因此新成本更倾向于选择 Q2。
+
+### 13.4 不同模型什么时候切换 Matcher？
+
+当前官方配置：
+
+| 模型 | matcher_change_epoch |
+|---|---:|
+| X | 45 |
+| L | 50 |
+| M | 80 |
+| S | 100 |
+| Nano | 136 |
+| Pico | 450 |
+| Femto | 450 |
+| Atto | 450 |
+
+这意味着 Matcher 的切换时间不是所有模型共用一个固定值。
+
+### 13.5 Hungarian Matching 是否参与反向传播？
+
+不参与。
+
+Matcher 的 forward 使用 no_grad，计算匹配成本矩阵并返回索引。
+
+真正参与反向传播的是匹配完成后计算的 Loss。
+
+因此：
+
+**Hungarian Matching 负责决定谁和谁匹配，Loss 负责告诉模型预测应该如何改进。**
+
+---
+
+## 14. Matchability-Aware Loss（MAL）：为什么需要匹配质量感知的分类损失？
+
+### 14.1 普通分类损失存在什么问题？
+
+DEIM 使用 Dense O2O 后，训练图片中的目标数量会增加。
+
+例如，一张图片原来有 10 个目标，通过 Mosaic、MixUp 或 Copy-Blend 后，可能包含更多目标。
+
+一对一匹配会让每个 GT 与一个 Query 对应。
+
+但训练早期，某些 Query 的预测框位置可能很差，分类分数却比较高。
+
+如果只把它当成普通正样本进行分类监督，模型可能过度相信定位质量很差的匹配。
+
+MAL 的核心思想是：
+
+**分类监督不仅需要知道类别是否正确，还要考虑当前匹配的定位质量。**
+
+### 14.2 构造分类目标
+
+设匹配到的预测框与 GT 的 IoU 为：
+
+$$
+q_i=IoU(\hat b_i,b_i)
+$$
+
+MAL 使用 IoU 构造质量目标：
+
+$$
+t_i=q_i^\gamma
+$$
+
+DEIMv2 的基础配置：
+
+$$
+\gamma=1.5
+$$
+
+如果某个 Query 匹配到 GT：
+
+- 对应真实类别的目标分数为 $IoU^\gamma$。
+- 其他类别的目标分数为 0。
+
+如果 Query 没有匹配到 GT：
+
+- 所有类别的目标分数都为 0。
+
+### 14.3 MAL 的权重
+
+设预测概率为：
+
+$$
+p=\sigma(z)
+$$
+
+其中 $z$ 是分类 Logit。
+
+源码中的权重：
 
 $$
 w=p^\gamma(1-y)+y
 $$
 
-最终使用带权重的 Binary Cross Entropy：
+其中 $y$ 是类别 One-Hot 标签。
+
+所以：
+
+- 正确类别的权重为 1。
+- 负类别的权重为预测概率的 $\gamma$ 次方。
+
+对于高置信度负样本，模型会给予更高惩罚；对于低置信度负样本，惩罚相对较小。
+
+### 14.4 MAL 损失
+
+使用带权重的 Binary Cross Entropy：
 
 $$
-L_{\text{MAL}}=
-\operatorname{BCEWithLogits}(z,t;w)
+L_{MAL}=
+-\sum_{q,c}
+w_{q,c}
+\left[
+t_{q,c}\log p_{q,c}
++
+(1-t_{q,c})\log(1-p_{q,c})
+\right]
 $$
 
-这里的关键是：
+实际源码使用 BCEWithLogits，并对类别维度求平均，再对 Query 求和，结合 Query 数量和 GT 数量进行归一化。
 
-- 对匹配的正类别，分类目标与定位质量 IoU 相关。
-- 对未匹配类别，权重与预测置信度相关。
-- 低质量匹配不再被简单当作与高质量匹配完全相同的正样本。
+### 14.5 一个重要的源码细节：alpha 与 mal_alpha
 
-当前基础配置中：
+基础配置中有：
 
 ~~~yaml
-DEIMCriterion:
-  gamma: 1.5
-  alpha: 0.75
+gamma: 1.5
+alpha: 0.75
 ~~~
 
-需要注意：在当前 loss_labels_mal 实现中，MAL 使用的是 gamma；不要将配置中的 alpha 误解成 MAL 公式中必然存在的系数。
+但 MAL 的实现使用的是 mal_alpha 参数，而不是直接使用 alpha。
 
-### 6.3 Matcher：训练后期切换匹配代价
+当前配置没有设置 mal_alpha，因此它为 None，MAL 的权重计算不会额外乘以 alpha。
 
-DEIMv2 默认仍然使用 Hungarian Matcher。
+这说明不能只看 YAML 中有一个 alpha，就认为它一定参与 MAL 的最终计算。要结合实际 Loss 源码确认。
 
-初始阶段的匹配代价由分类、L1 框距离和 GIoU 共同构成：
+---
+
+## 15. FGL 与 DDF：如何进一步提升 Bounding Box 定位质量？
+
+### 15.1 为什么还需要 Local Loss？
+
+MAL 主要关注分类与匹配质量。
+
+L1 和 GIoU 负责框坐标的基本回归。
+
+但 D-FINE 的设计认为，直接对最终框坐标计算损失，无法充分利用边界分布内部的信息。
+
+因此 DEIMv2 在主力模型中还使用：
+
+- Fine-Grained Localization Loss（FGL）。
+- Decoupled Distillation Focal Loss（DDF）。
+
+论文把这两项统称为 Local Loss。
+
+### 15.2 FGL：Fine-Grained Localization Loss
+
+FGL 直接监督四条边的离散分布。
+
+前面已经知道，每条边有 33 个离散区间。
+
+假设真实距离为 $d^*$，它通常不会恰好落在某一个离散区间中心。
+
+因此需要找到相邻的两个区间：
 
 $$
-C=
-\lambda_{\text{cls}}C_{\text{cls}}
-+\lambda_{\text{bbox}}C_{\text{bbox}}
-+\lambda_{\text{giou}}C_{\text{giou}}
+d_l\leq d^*\leq d_r
 $$
 
-官方配置还提供一个后期切换机制。到达 matcher_change_epoch 后，匹配代价改为：
+然后计算：
 
 $$
-C_{\text{new}}=-p_{\text{cls}}\cdot IoU^\alpha
+L_{FGL}
+=
+w_l CE(z,d_l)
++
+w_r CE(z,d_r)
 $$
 
-当前常见配置为：
+其中：
+
+- $CE(z,d_l)$：预测分布对左侧区间的交叉熵。
+- $CE(z,d_r)$：预测分布对右侧区间的交叉熵。
+- $w_l,w_r$：根据真实距离在两个区间之间的位置计算的插值权重。
+
+此外，FGL 还会结合匹配框的 IoU 作为质量权重。
+
+这样不仅监督最终框的位置，也直接监督模型预测的四条边分布。
+
+### 15.3 DDF：Decoupled Distillation Focal Loss
+
+DDF 是一种 Decoder 内部的定位分布自蒸馏。
+
+它将最后一层 Decoder 的预测分布作为 Teacher，将中间层的预测分布作为 Student。
+
+例如 L 有四层 Decoder：
+
+- Layer 1：Student。
+- Layer 2：Student。
+- Layer 3：Student。
+- Layer 4：Teacher。
+
+Teacher 分布在计算损失时会 detach，不参与梯度传播。
+
+使用温度参数：
+
+$$
+T=5
+$$
+
+分布蒸馏的核心形式：
+
+$
+L_{DDF}
+=
+T^2
+KL\left(
+p_t
+\|
+p_s
+\right),\qquad
+p_s=Softmax\left(\frac{z_s}{T}\right),\quad
+p_t=Softmax\left(\frac{z_t}{T}\right)
+$
+
+其中：
+
+- $z_s$：中间层的 Student 分布 Logits。
+- $z_t$：最终层的 Teacher 分布 Logits。
+- $p_s$：Student 的温度 Softmax 分布。
+- $p_t$：Teacher 的温度 Softmax 分布。
+- $T$：温度参数。
+
+源码使用 KLDivLoss(student log-softmax, teacher softmax)，因此数学方向是 $KL(p_t\|p_s)$，即让 Student 分布逼近 Teacher 分布。DDF 主要在带有 Teacher Distribution 的中间层辅助输出上计算，最后一层作为 Teacher，不对自己计算 DDF。
+
+DDF 还会区分匹配 Query 和未匹配 Query：
+
+- 对匹配 Query，使用定位 IoU 作为权重。
+- 对未匹配 Query，使用 Teacher 分类置信度作为权重。
+
+最后通过正负样本数量的平衡系数进行组合，避免某一类 Query 数量过多而主导蒸馏损失。
+
+### 15.4 为什么 DDF 只在中间层计算？
+
+最后一层是 Teacher，不需要再让它蒸馏自己。
+
+因此 DDF 主要用于中间 Decoder Layer 的辅助输出。
+
+FGL 则可以对主输出和中间层辅助输出计算。
+
+### 15.5 多层 Decoder 的匹配集合如何处理？
+
+DEIMv2 的 Criterion 不只是对最后一层做 Hungarian Matching。
+
+它还会分别计算：
+
+- 最后 Decoder Layer 的匹配。
+- 每个中间 Decoder Layer 的匹配。
+- 初始 Pre Output 的匹配。
+- Encoder Top-K Output 的匹配。
+
+对于 boxes 和 local loss，默认会使用一个跨层的统一匹配集合（use_uni_set=True）。
+
+源码会将不同层的匹配结果合并，再按同一个预测 Query 被匹配到某个 GT 的频次进行整理，形成更稳定的匹配集合。
+
+而 MAL 的分类监督仍然使用各自输出对应的匹配关系。
+
+### 15.6 完整损失函数
+
+DEIMv2 基础配置：
 
 ~~~yaml
-change_matcher: True
-iou_order_alpha: 4.0
+weight_dict:
+  loss_mal: 1
+  loss_bbox: 5
+  loss_giou: 2
+  loss_fgl: 0.15
+  loss_ddf: 1.5
+
+losses: ['mal', 'boxes', 'local']
 ~~~
 
-这意味着后期匹配更加重视分类分数和定位 IoU 的联合质量。不同规格的 matcher_change_epoch 不相同，应以具体模型 YAML 为准，不能把某个规格的值直接套用到所有模型。
-
-### 6.4 FGL：Fine-Grained Localization Loss
-
-FGL 来自 D-FINE 的分布式定位思想。
-
-与直接对四个坐标计算回归误差不同，FGL 监督四条边的离散分布。
-
-首先根据 GT 框和 Reference Box 计算四个方向的目标距离：
+因此主损失可以写成：
 
 $$
-d=(l,t,r,b)
+\boxed{
+L=
+1.0L_{MAL}
++5L_{L1}
++2L_{GIoU}
++0.15L_{FGL}
++1.5L_{DDF}
+}
 $$
 
-然后将连续距离映射到相邻的两个离散 Bin，并根据目标距离在两个 Bin 之间的位置计算插值权重。
+需要注意：
 
-对于每条边，使用相邻 Bin 的交叉熵加权计算分布损失，并使用预测框与 GT 的 IoU 调节样本权重。
+1. 这是整个训练目标中五类损失的基础权重，不表示五项都会在最后一层主输出上同时计算。
+2. 最后一层主输出计算 MAL、L1、GIoU 和 FGL；DDF 主要在带有最终层 Teacher Distribution 的中间层辅助输出上计算。
+3. 实际训练还会包含 Decoder Auxiliary、Encoder Auxiliary、Pre Output 和 Denoising Output 的辅助损失。
+4. Pico、Femto、Atto 不使用 FGL 和 DDF，只使用 MAL 与 Boxes Loss。
+5. Nano 仍然使用 Local Loss。
 
-这样模型学习的不只是一个最终坐标，而是边界位置的概率分布。
+论文的损失描述列出了五项组成，但公式排版中只显式列出 MAL、FGL、DDF 三项。本文采用官方基础配置中的完整权重字典解释实际实现。
 
-### 6.5 DDF：Decoupled Distillation Focal Loss
+![DEIMv2 匹配与损失计算流程](./assets/deimv2-matching-loss.svg)
 
-DDF 也是从 D-FINE 相关设计继承而来。
+---
 
-这里的 Teacher 不是 DINOv3，而是 Decoder 更深层或最终层产生的定位分布。
+## 16. DEIMv2 的完整前向传播与反向传播：梯度如何流动？
 
-其主要过程：
+### 16.1 前向传播完整流程
 
-1. 最终 Decoder 层产生定位分布，作为较深层的教师信号。
-2. 其他 Decoder 层产生自己的定位分布。
-3. 使用带温度系数的 KL Divergence，让不同层之间进行定位分布蒸馏。
-4. 根据匹配情况和预测质量调整正、负样本的蒸馏权重。
+以 DEIMv2-L、640 输入、Batch Size=1、图片中 6 个 GT 为例。
 
-可以概括为：
-
-$$
-L_{\text{DDF}}
-\propto
-T^2 D_{\text{KL}}
-\left(
-P_{\text{teacher}}^{T}
-\parallel
-P_{\text{student}}^{T}
-\right)
-$$
-
-官方实现的温度参数为 T=5。
-
-**这里必须区分两种蒸馏：**
-
-- ViT-Tiny/Tiny+ 的 Backbone 蒸馏：从 DINOv3 ViT-Small 学习视觉特征。
-- DDF：检测 Decoder 内部不同层之间的定位分布自蒸馏。
-
-它们发生在不同模块、解决不同问题。
-
-### 6.6 完整损失函数
-
-论文给出的总损失由五部分组成：
+**第一步：输入图片**
 
 $$
-\begin{aligned}
-L_{\text{total}}={}&
-\lambda_1L_{\text{MAL}}
-+\lambda_2L_{\text{FGL}}\\
-&+\lambda_3L_{\text{DDF}}
-+\lambda_4L_{\text{bbox}}
-+\lambda_5L_{\text{GIoU}}
-\end{aligned}
+X:[1,3,640,640]
 $$
 
-对应权重：
+**第二步：DINOv3 ViT-Small**
 
-| Loss | 权重 | 主要作用 |
-|---|---:|---|
-| MAL | 1.0 | 匹配质量感知的分类监督 |
-| FGL | 0.15 | 细粒度边界分布定位 |
-| DDF | 1.5 | Decoder 定位分布自蒸馏 |
-| L1 BBox | 5.0 | 边界框坐标回归 |
-| GIoU | 2.0 | 优化预测框与 GT 的几何重叠关系 |
-
-官方代码将 FGL 和 DDF 组合在 local Loss 中。
-
-对于 Pico、Femto、Atto，作者发现加入 FGL/DDF 会降低性能，因此这些规格只使用 MAL、L1 和 GIoU，不使用 local Loss。Nano、S、M、L、X 使用 Local Loss。
-
-### 6.7 多层辅助监督与匹配集合
-
-训练阶段并不只对最后一个 Decoder 输出计算损失。
-
-官方 Criterion 还会处理：
-
-- 各 Decoder 中间层的辅助输出。
-- Encoder Top-K 候选输出。
-- 初始预测输出。
-- Denoising Query 输出。
-
-当前实现中，use_uni_set=True 时，Box 和 Local Loss 可以使用跨 Decoder 层、Encoder 辅助输出的匹配并集；分类 MAL 则按对应输出的匹配结果计算。
-
-这有助于让中间层也获得定位监督，而不是只依赖最后一层。
-
-## 七、数据增强：Mosaic、MixUp 与 Copy-Blend
-
-DEIMv2 继承 DEIM 的图像级增强，并在此基础上增加对象级 Copy-Blend。
-
-### 7.1 Mosaic
-
-Mosaic 将多张图片组合成一张训练图像，使同一张图像中出现更多目标和不同尺度的目标。
-
-在 DEIMv2 中，Mosaic 通常在 Dataset Transform 阶段执行，输出尺寸一般为最终输入尺寸的一半，再经过后续 Resize。
-
-例如最终输入 640×640，Mosaic 的 output_size 通常设为 320。
-
-### 7.2 MixUp
-
-MixUp 将两张图像按照比例混合，同时合并两张图像对应的类别和 Bounding Box：
+三个选中 Block 输出：
 
 $$
-I_{\text{mix}}=\beta I_1+(1-\beta)I_2
+[1,1600,384]
 $$
 
-其中 $\beta$ 在接近 0.5 的范围内随机选择。
+**第三步：STA**
 
-### 7.3 Copy-Blend
+语义特征与局部细节融合，得到：
 
-Copy-Blend 是 DEIMv2 在对象级别进一步增加监督的方式。
+- P3：$[1,224,80,80]$
+- P4：$[1,224,40,40]$
+- P5：$[1,224,20,20]$
 
-它从 Batch 中收集满足面积条件的目标，根据 GT Bounding Box 裁剪对象区域，然后随机选择位置，将对象区域混合到其他图像中，并同步添加对应的类别和 Bounding Box 标签。
+**第四步：HybridEncoder**
 
-~~~mermaid
-flowchart TD
-    A["一个 Batch 的图片和 GT"] --> B["收集有效 GT Box"]
-    B --> C["按面积阈值过滤"]
-    C --> D["随机选取若干对象"]
-    D --> E["按 Bounding Box 裁剪图像 Patch"]
-    E --> F["随机选择目标图像与位置"]
-    F --> G["Copy-Blend 融合"]
-    G --> H["更新图像"]
-    G --> I["更新 Bounding Box、类别和面积"]
-    H --> J["增强后的 Batch"]
-    I --> J
+对 P5 的 400 个 Token 做 Transformer Encoder，再执行 FPN + PAN。
+
+输出仍然是：
+
+- P3：$[1,224,80,80]$
+- P4：$[1,224,40,40]$
+- P5：$[1,224,20,20]$
+
+**第五步：Flatten**
+
+$$
+Memory:[1,8400,224]
+$$
+
+**第六步：Anchor Generation + Encoder Prediction**
+
+$$
+enc\_logits:[1,8400,80]
+$$
+
+$$
+enc\_boxes:[1,8400,4]
+$$
+
+**第七步：Top-K Query Selection**
+
+$$
+Q_{normal}:[1,300,224]
+$$
+
+$$
+Ref:[1,300,4]
+$$
+
+**第八步：加入 Denoising Query**
+
+6 个 GT 的例子：
+
+$$
+Q_{dn}=192
+$$
+
+总 Query 数：
+
+$$
+Q=300+192=492
+$$
+
+**第九步：Decoder**
+
+四层 Decoder，隐藏维度224。
+
+每层输出：
+
+- 分类：$[1,492,80]$
+- 分布回归：$[1,492,132]$
+- Bounding Box：$[1,492,4]$
+
+**第十步：拆分 Denoising 与正常 Query**
+
+训练时将前 192 个 Denoising Query 与后 300 个正常 Query 分开。
+
+正常 Query 输出：
+
+$$
+pred\_logits:[1,300,80]
+$$
+
+$$
+pred\_boxes:[1,300,4]
+$$
+
+Denoising 输出：
+
+$$
+dn\_logits:[1,192,80]
+$$
+
+$$
+dn\_boxes:[1,192,4]
+$$
+
+### 16.2 反向传播从哪里开始？
+
+前向传播结束后，DEIMCriterion 根据输出和 GT 计算各项损失：
+
+- MAL。
+- L1。
+- GIoU。
+- FGL。
+- DDF。
+- Decoder Auxiliary Loss。
+- Encoder Auxiliary Loss。
+- Denoising Loss。
+
+将所有损失组合后，得到最终训练目标：
+
+$$
+L_{total}=\sum_i \lambda_iL_i
+$$
+
+然后执行：
+
+~~~python
+optimizer.zero_grad()
+loss.backward()
+torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=0.1)
+optimizer.step()
 ~~~
 
-融合可以写成：
+### 16.3 哪些模块可以收到梯度？
 
-$$
-I_{\text{new}}=
-\beta I_{\text{target}}+
-(1-\beta)I_{\text{patch}}
-$$
+DEIMv2-L 的 finetune=True，因此以下模块都可以参与训练：
 
-默认配置中常见参数：
+- DINOv3 Backbone。
+- STA 的 Spatial Prior CNN。
+- STA 的 Convolution Projection。
+- HybridEncoder。
+- DEIM Transformer Decoder。
+- 分类 Head。
+- Bounding Box Distribution Head。
 
-~~~yaml
-copyblend_prob: 0.5
-area_threshold: 100
-num_objects: 3
-with_expand: True
-expand_ratios: [0.1, 0.25]
-~~~
-
-含义：
-
-- copyblend_prob：启用 Copy-Blend 的概率。
-- area_threshold：筛选对象的面积阈值。
-- num_objects：每张图像最多添加的对象数量。
-- with_expand：是否在裁剪区域周围扩展上下文。
-- expand_ratios：扩展比例范围。
-
-**论文与源码之间有一个值得注意的细节：** 论文文字将 Copy-Blend 描述为添加不带背景的对象；但在当前公开实现中，源码根据 GT Bounding Box 裁剪矩形 Patch，并没有使用实例分割 Mask 做前景抠图。因此，实际复制的 Patch 可能包含框内背景或周围上下文。论文描述的是方法目标，源码展示的是可复现的具体操作，两者不应被混为一谈。
-
-### 7.4 MixUp 与 Copy-Blend 是否同时执行？
-
-当前 BatchImageCollateFunction.apply_mixup() 使用 if ... elif：
-
-- 如果本次 Batch 触发 MixUp，则执行 MixUp。
-- 否则才有机会执行 Copy-Blend。
-
-因此二者不是每个 Batch 都必然同时执行的增强。
-
-### 7.5 各规格的增强配置
-
-以下数据来自论文 Table 2：
-
-| 规格 | 输入尺寸 | 论文 Epoch | Mosaic 概率 | MixUp 概率 | Copy-Blend 概率 | Local Loss |
-|---|---:|---:|---:|---:|---:|---|
-| X | 640 | 50 | 0.5 | 0.5 | 0.5 | 是 |
-| L | 640 | 60 | 0.5 | 0.5 | 0.5 | 是 |
-| M | 640 | 90 | 0.5 | 0.5 | 0.5 | 是 |
-| S | 640 | 120 | 0.5 | 0.5 | 0.5 | 是 |
-| Nano | 640 | 148 | 0.5 | 0.5 | 0.4 | 是 |
-| Pico | 640 | 468 | 0.5 | 0 | 0 | 否 |
-| Femto | 416 | 468 | 0.5 | 0 | 0 | 否 |
-| Atto | 320 | 468 | 0.3 | 0 | 0 | 否 |
-
-注意：论文 Table 2 的 Epoch 与当前 YAML 中的 epoches 配置字段值并不总是相同。官方配置会额外包含 EMA 搜索或训练尾段；例如 S 的 YAML 为 132，而论文表中报告 120。复现实验时必须使用对应规格的完整 YAML，不能只复制论文表格中的 Epoch 数。
-
-### 7.6 优化器与学习率
-
-论文 Table 2 使用 AdamW。不同 Backbone 路线的学习率并不相同：预训练 ViT Backbone 使用较小的学习率，检测 Encoder/Decoder 使用较大的学习率；HGNetv2 轻量模型则采用更大的整体学习率。
-
-| 规格 | Optimizer | Base LR | Min LR | Backbone LR | Weight Decay |
-|---|---|---:|---:|---:|---:|
-| X | AdamW | 5e-4 | 2.5e-4 | 1e-6 | 1.25e-4 |
-| L | AdamW | 5e-4 | 2.5e-4 | 1.25e-5 | 1.25e-4 |
-| M | AdamW | 5e-4 | 2.5e-4 | 2.5e-5 | 1e-4 |
-| S | AdamW | 5e-4 | 2.5e-4 | 2.5e-5 | 1e-4 |
-| Nano | AdamW | 8e-4 | 8e-4 | 4e-4 | 1e-4 |
-| Pico | AdamW | 1.6e-3 | 8e-4 | 8e-4 | 1e-4 |
-| Femto | AdamW | 1.6e-3 | 8e-4 | 8e-4 | 1e-4 |
-| Atto | AdamW | 2e-3 | 1e-3 | 1e-3 | 1e-4 |
-
-这些是论文表格中的训练超参数，不应直接当作自定义数据集的最优配置。尤其当目标数据集规模、Batch Size、图像尺寸或预训练权重发生变化时，需要重新验证学习率和训练稳定性。
-
-## 八、训练与推理的数据流
-
-### 8.1 完整训练流程
-
-~~~mermaid
-flowchart TD
-    A["COCO 格式图片与 GT"] --> B["Mosaic / 随机裁剪 / 翻转"]
-    B --> C["Batch Collate"]
-    C --> D{"增强选择"}
-    D -->|"满足 MixUp 条件"| E["MixUp"]
-    D -->|"未执行 MixUp，满足条件"| F["Copy-Blend"]
-    D -->|"都未触发"| G["保持当前 Batch"]
-    E --> H["Backbone"]
-    F --> H
-    G --> H
-    H --> I["Encoder"]
-    I --> J["Query Selection"]
-    J --> K["Decoder + Denoising Queries"]
-    K --> L["分类、框与分布输出"]
-    L --> M["Hungarian Matcher"]
-    M --> N["MAL / L1 / GIoU / FGL / DDF"]
-    N --> O["辅助层和 Encoder Loss"]
-    O --> P["总 Loss"]
-    P --> Q["Backpropagation"]
-    Q --> R["Optimizer Update + EMA"]
-~~~
-
-训练过程中的 Denoising Query、辅助输出和跨层匹配集合，都是为了增加监督信号；推理时不需要这些训练辅助分支。
-
-### 8.2 推理阶段的输出
-
-模型最终输出：
-
-$$
-Pred_{\text{logits}}\in\mathbb{R}^{B\times Q\times C}
-$$
-
-$$
-Pred_{\text{boxes}}\in\mathbb{R}^{B\times Q\times4}
-$$
-
-其中 Box 使用归一化的 $(c_x,c_y,w,h)$ 格式。
-
-### 8.3 PostProcessor 如何得到检测结果？
-
-官方 PostProcessor 主要执行以下步骤：
-
-1. 将归一化的中心点框转换为角点框 $(x_1,y_1,x_2,y_2)$。
-2. 根据原图尺寸将坐标缩放到像素坐标。
-3. 对分类 logits 使用 Sigmoid。
-4. 将 Query 与类别维度展平，执行 Top-K。
-5. 根据展平索引恢复类别 ID 和 Query ID。
-6. 根据 Query ID 取回对应 Bounding Box。
-7. 返回 labels、boxes 和 scores。
-
-由于采用 Focal Loss 分支，分类分数是 Sigmoid，而不是 Softmax。
-
-对于一个图像，假设 $Q=300$、类别数 $C=80$，展平后的候选分数数量为：
-
-$$
-300\times80=24000
-$$
-
-默认 num_top_queries=300，从这些 Query-Class 组合中选取 Top-K。
-
-**这不是 NMS。** PostProcessor 进行的是分数 Top-K 筛选，没有执行传统检测器中的 Non-Maximum Suppression。DETR 的集合预测与一对一匹配设计，正是为了减少重复预测并支持端到端检测。
-
-### 8.4 训练与推理的差异
-
-| 项目 | 训练阶段 | 推理阶段 |
-|---|---|---|
-| Denoising Query | 使用 | 不使用 |
-| Encoder 辅助输出 | 计算辅助 Loss | 不需要 |
-| Decoder 中间输出 | 用于辅助监督 | 只保留配置指定的预测层 |
-| Matcher | Hungarian Matching | 不使用 |
-| Loss | MAL、BBox、GIoU、FGL、DDF 等 | 不计算 |
-| PostProcessor | 验证时使用 | 使用 |
-| NMS | 不使用 | 不使用 |
-
-## 九、实验结果与性能分析
-
-### 9.1 COCO 主结果
-
-论文使用 COCO 2017 验证集报告主要结果。模型精度采用 COCO AP，即 IoU 从 0.50 到 0.95、步长 0.05 的平均 AP。
-
-主要模型结果如下：
-
-| 模型 | 参数量 | GFLOPs | AP | AP50 | AP75 | AP_S | AP_M | AP_L |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| DEIMv2-S | 9.71M | 49.5 | 50.9 | 68.3 | 55.1 | 31.4 | 55.3 | 70.3 |
-| DEIMv2-M | 18.11M | 84.1 | 53.0 | 70.2 | 57.6 | 34.2 | 57.4 | 71.5 |
-| DEIMv2-L | 32.18M | 144.5 | 56.0 | 73.4 | 60.9 | 37.5 | 60.8 | 75.2 |
-| DEIMv2-X | 50.26M | 200.0 | 57.8 | 75.4 | 63.2 | 39.2 | 62.9 | 75.9 |
-
-轻量模型：
-
-| 模型 | 参数量 | GFLOPs | 输入尺寸 | AP |
-|---|---:|---:|---:|---:|
-| Nano | 3.57M | 6.86 | 640 | 43.0 |
-| Pico | 1.51M | 5.15 | 640 | 38.5 |
-| Femto | 0.96M | 1.67 | 416 | 31.0 |
-| Atto | 0.49M | 0.76 | 320 | 23.8 |
-
-### 9.2 与 DEIM 的对比
-
-将 DEIMv2 与前代 DEIM 在相近模型规模下进行对比，可以看到：
-
-| 规格 | DEIM AP | DEIMv2 AP | DEIM 参数量 | DEIMv2 参数量 | DEIM GFLOPs | DEIMv2 GFLOPs |
-|---|---:|---:|---:|---:|---:|---:|
-| S | 49.0 | 50.9 | 约 10M | 9.71M | 25 | 49.5 |
-| M | 52.7 | 53.0 | 约 19M | 18.11M | 57 | 84.1 |
-| L | 54.7 | 56.0 | 约 31M | 32.18M | 91 | 144.5 |
-| X | 56.5 | 57.8 | 约 62M | 50.26M | 202 | 200.0 |
-
-这组数据说明：
-
-1. DINOv3 路线整体提高了模型精度，尤其在 L/X 规格中表现明显。
-2. 参数量并不一定增加，X 的参数量反而从约 62M 降至约 50M。
-3. 计算量并非所有规格都下降。S/M/L 的 GFLOPs 明显高于对应 DEIM，而 X 的计算量相近。
-4. 因此不能简单说 DEIMv2 在所有模型规模上都比 DEIM 更省算力。它改善的是精度、参数量和计算量之间的整体折中。
-
-### 9.3 DINOv3 带来的提升主要来自哪里？
-
-论文特别分析了不同目标尺寸上的结果。
+但是，不是所有中间操作都需要梯度。
 
 例如：
 
-| 模型 | DEIM AP_S | DEIMv2 AP_S | DEIM AP_M | DEIMv2 AP_M | DEIM AP_L | DEIMv2 AP_L |
-|---|---:|---:|---:|---:|---:|---:|
-| S | 30.4 | 31.4 | 52.6 | 55.3 | 65.7 | 70.3 |
-| M | 35.3 | 34.2 | 56.7 | 57.4 | 69.5 | 71.5 |
-| L | 36.9 | 37.5 | 59.6 | 60.8 | 71.8 | 75.2 |
-| X | 38.8 | 39.2 | 61.4 | 62.9 | 74.2 | 75.9 |
+- Hungarian Matching 在 no_grad 下执行。
+- Top-K 的索引选择是离散操作。
+- 初始 Query Content 使用 detach。
+- 参考框在逐层更新时会 detach。
+- DDF 的 Teacher 分布使用 detach。
 
-可以看到：
+这些操作不会切断整个模型的梯度，因为 Decoder 仍然通过原始 Memory 的 Cross-Attention 路径获得特征梯度，其他可微分计算也仍然正常反向传播。
 
-- 中目标和大目标的提升更明显。
-- 小目标 AP 的提升相对有限。
-- DINOv3 提供的强语义特征，并没有自动解决小目标细节不足的问题。
+### 16.4 为什么 Hungarian Matching 不需要反向传播？
 
-这点对密集小目标检测尤其重要。STA 的 CNN 细节路径有助于补充局部信息，但论文结果并不支持“接入 DINOv3 后小目标自然大幅提升”的结论。
+Hungarian Matching 只返回匹配索引：
 
-### 9.4 轻量模型的价值
+$$
+indices=(src\_idx,tgt\_idx)
+$$
 
-DEIMv2 的轻量路线与 DINOv3 路线目标不同：
+它不需要学习参数，也不需要梯度。
 
-- Pico：1.51M 参数、5.15 GFLOPs、38.5 AP。
-- Femto：0.96M 参数、1.67 GFLOPs、31.0 AP。
-- Atto：0.49M 参数、0.76 GFLOPs、23.8 AP。
+真正需要梯度的是：
 
-它们不依赖 DINOv3，而是通过裁剪 HGNetv2、缩小 Encoder/Decoder 维度和减少 Query 数量来控制资源消耗。
+- 分类预测 Logits。
+- Bounding Box 预测。
+- 分布回归 Logits。
+- 各项辅助损失。
 
-因此，选择模型时应结合实际设备的算力、内存和目标精度要求，而不是只看模型名字中的 S/M/L/X。
+因此，匹配算法负责确定监督关系，Loss 负责产生梯度。
 
-### 9.5 FLOPs 与延迟数据的版本问题
+### 16.5 完整的反向传播路径
 
-官方仓库在 2026-10-22 更新说明中指出，旧版 FLOPs 计算工具遗漏了 Attention FLOPs，之后修正了统计逻辑。
+![DEIMv2 前向与反向传播路径](./assets/deimv2-forward-backward.svg)
 
-因此，本文采用修正后的 GFLOPs：
+---
 
-- S：49.5G。
-- M：84.1G。
-- L：144.5G。
-- X：200.0G。
+## 17. DEIMv2 的完整训练流程
 
-旧资料中出现的 S 25.6G、M 52.2G、L 96.7G、X 151.6G 等数值属于旧统计口径，不应与修正后的数据混用。
+### 17.1 数据增强：为什么要使用 Dense O2O？
 
-另外，论文 Table 1 与当前 README 对 Atto/Femto 的延迟数据存在差异。例如论文表格中 Atto/Femto 为 1.61/1.91 ms，而当前 README 为 1.10/1.45 ms。论文也明确说明其延迟尚未充分优化，并指出 Flash Attention 等技术可能进一步加速推理。由于这些数据需要结合具体硬件、精度、推理框架和测试流程才能进行公平比较，本文不将延迟作为统一横向排名依据。实际部署应在目标设备上重新 Benchmark。
+传统的一对一检测训练中，一张图片有多少个 GT，就最多产生多少个正向匹配。
 
-### 9.6 论文没有充分回答的问题
+如果一张图片只有 5 个目标，那么即使模型输出 300 个 Query，也只有 5 个 Query 能与 GT 一对一匹配。
 
-论文 v5 提供了模型规格、训练配置和不同检测器的对比结果，但没有给出一套能够逐一隔离 STA、Copy-Blend、SwiGLU、RMSNorm 等组件贡献的完整消融表。
+DEIM 的 Dense O2O 思路是：
 
-因此：
+**通过数据增强增加一张训练图片中的目标数量，从而增加一对一监督的数量。**
 
-- 可以确认作者提出了这些设计。
-- 可以确认完整 DEIMv2 模型取得了论文报告的结果。
-- 但不能仅凭总结果断言每个模块分别贡献了多少 AP。
-- 如果要判断 STA 或 Copy-Blend 对某个具体数据集是否有效，需要自己做控制变量实验。
+注意，它并不是把最终训练方式改成普通 One-to-Many Matching，而是通过增强增加训练图片中的 GT 数量，同时保留一对一匹配。
 
-## 十、模型局限性与实际应用分析
+### 17.2 Mosaic
 
-### 10.1 小目标并不是 DINOv3 路线的明显优势
+Mosaic 将多张图片组合成一张训练图片。
 
-DINOv3 的 ViT Backbone 使用 Patch Embedding，原始 Patch Size 为 16。对于 640×640 输入，原始 ViT Patch 网格是 40×40。
+这样能够：
 
-STA 将语义特征上采样到 1/8，并通过 CNN 细节分支补充信息，但这不等于 Backbone 原生就具有 1/8 的 ViT Token 分辨率。
+- 增加单张训练图中的目标数量。
+- 改变目标的尺度和位置。
+- 增加背景和目标组合的多样性。
 
-对于特别小的目标：
+官方主力模型配置中，Mosaic 概率为 0.5；Atto 为 0.3。
 
-- 目标可能只覆盖很少的输入像素。
-- Patch Embedding 会将局部像素聚合为 Patch Token。
-- 后续上采样只能调整特征图尺寸，无法恢复已经丢失的全部细节。
-- CNN 细节分支能提供补充，但是否足够仍需要实验验证。
+### 17.3 MixUp
 
-因此，密集小目标场景应该重点观察 AP_S、召回率、漏检率和相邻目标分离能力，而不应只看总体 AP。
+MixUp 将两张图片按比例混合：
 
-### 10.2 高分辨率不等于一定提升
+$$
+I=\lambda I_1+(1-\lambda)I_2
+$$
 
-DEIMv2 默认大部分模型使用 640 输入。提高输入尺寸会增加特征图空间位置数量，也会增加注意力、Encoder 和 Decoder 的计算负担。
+同时合并两张图片的标签。
 
-如果要使用 960 或 1280 输入，需要同步调整：
+官方 S/M/L/X/Nano 使用 MixUp，概率为 0.5。
 
-- eval_spatial_size。
-- Train/Val Resize。
-- Mosaic 的 output_size。
-- Batch Size 和显存配置。
-- Anchor 与多尺度特征缓存相关设置。
+Pico/Femto/Atto 不使用 MixUp。
 
-不能只修改模型输入尺寸而忽略训练数据管线和部署输入。
+### 17.4 Copy-Blend
 
-### 10.3 ViT 路线与 HGNetv2 路线如何选择？
+Copy-Blend 是 DEIMv2 对 Dense O2O 的对象级扩展。
 
-| 场景 | 可以优先测试的路线 | 需要关注 |
-|---|---|---|
-| 高精度、算力充足 | S/M/L/X | AP、GFLOPs、显存和延迟 |
-| 边缘设备、算力较低 | Nano/Pico | 精度与速度折中 |
-| 极低算力、移动端 | Femto/Atto | 输入尺寸和目标尺寸限制 |
-| 极小目标、密集目标 | 不应直接根据模型规模选择 | AP_S、输入分辨率、有效特征尺度、漏检率 |
+它不是简单地把两张图片整体混合，而是从源图像中选择目标区域，再将目标内容融合到另一张图像中。
 
-对于密集植物或其他小目标任务，建议先做小规模对照实验：
+大致流程：
 
-1. 使用相同数据划分和标注，比较 DINOv3/STA 与 HGNetv2 路线。
-2. 固定训练策略，分别比较 640、960 等输入尺寸。
-3. 单独统计小目标 AP、召回率和相邻目标的重复/漏检情况。
-4. 观察高分辨率是否带来真实收益，而不只比较总体 AP。
+1. 从源图像的标注中选择目标。
+2. 根据 Bounding Box 裁剪目标区域。
+3. 可选地扩展裁剪区域。
+4. 将裁剪内容放置到目标图像。
+5. 使用 Alpha Blending 融合。
+6. 将新增目标的标签加入目标图像。
 
-## 十一、官方源码、配置与复现
+与传统 Copy-Paste 相比，Copy-Blend 不只是覆盖目标区域，而是将新对象与目标图像进行融合。
 
-### 11.1 重要源码文件
+需要区分论文描述与源码实现：
 
-本文核对的官方代码版本：
+- 论文将它描述为添加不带背景的新对象。
+- 当前源码主要依据 Bounding Box 裁剪矩形区域，并进行混合。
+- 这并不等同于使用实例 Mask 精确抠出目标；如果 Bounding Box 中包含背景，裁剪区域也可能带入部分背景。
 
-[f005f50ce565e63f6c298feccb51901a98c3d035](https://github.com/Intellindust-AI-Lab/DEIMv2/tree/f005f50ce565e63f6c298feccb51901a98c3d035)
+官方基础配置中，Copy-Blend 会使用 area_threshold、num_objects、with_expand 和 expand_ratios 等参数控制对象选择和裁剪范围。
 
-| 文件 | 作用 |
-|---|---|
-| engine/deim/deim.py | 主模型前向：Backbone → Encoder → Decoder |
-| engine/backbone/dinov3_adapter.py | DINOv3STAs、SpatialPriorModulev2 和 STA 特征融合 |
-| engine/backbone/vit_tiny.py | ViT-Tiny/Tiny+ 实现 |
-| engine/deim/hybrid_encoder.py | HybridEncoder、FPN/PAN 融合 |
-| engine/deim/lite_encoder.py | 轻量级 LiteEncoder |
-| engine/deim/deim_decoder.py | DEIMTransformer、Query Selection、Decoder 和 FDR |
-| engine/deim/dfine_decoder.py | MSDeformableAttention、Integral、LQE 等定位组件 |
-| engine/deim/deim_criterion.py | MAL、BBox、GIoU、FGL、DDF 等损失 |
-| engine/deim/matcher.py | Hungarian Matcher 和后期匹配代价切换 |
-| engine/deim/denoising.py | Contrastive Denoising Query 构造 |
-| engine/data/dataloader.py | MixUp、Copy-Blend、Multi-scale Batch Collate |
-| engine/deim/postprocessor.py | Top-K、类别恢复和 Bounding Box 解码 |
-| tools/deployment/export_onnx.py | ONNX 导出 |
+### 17.5 各模型的数据增强配置
 
-建议阅读顺序：
+| 模型 | Mosaic 概率 | MixUp 概率 | Copy-Blend 概率 | Local Loss |
+|---|---:|---:|---:|---|
+| X | 0.5 | 0.5 | 0.5 | 使用 |
+| L | 0.5 | 0.5 | 0.5 | 使用 |
+| M | 0.5 | 0.5 | 0.5 | 使用 |
+| S | 0.5 | 0.5 | 0.5 | 使用 |
+| Nano | 0.5 | 0.5 | 0.4 | 使用 |
+| Pico | 0.5 | 0 | 0 | 不使用 |
+| Femto | 0.5 | 0 | 0 | 不使用 |
+| Atto | 0.3 | 0 | 0 | 不使用 |
 
-1. configs/deimv2/：先看模型配置。
-2. engine/deim/deim.py：确认主前向路径。
-3. dinov3_adapter.py：理解 STA。
-4. hybrid_encoder.py 或 lite_encoder.py：理解多尺度特征融合。
-5. deim_decoder.py：理解 Query、Deformable Attention 和 FDR。
-6. deim_criterion.py、matcher.py：理解训练目标。
-7. dataloader.py：理解数据增强。
-8. postprocessor.py 和导出脚本：理解推理输出。
+### 17.6 优化器与学习率
 
-### 11.2 配置文件入口
+DEIMv2 使用 AdamW。
 
-ViT 路线：
+以 L 为例：
 
-~~~text
-configs/deimv2/
-├── deimv2_dinov3_s_coco.yml
-├── deimv2_dinov3_m_coco.yml
-├── deimv2_dinov3_l_coco.yml
-└── deimv2_dinov3_x_coco.yml
-~~~
+| 参数 | 配置 |
+|---|---:|
+| Optimizer | AdamW |
+| Base Learning Rate | $5\times10^{-4}$ |
+| Backbone Learning Rate | $1.25\times10^{-5}$ |
+| Weight Decay | $1.25\times10^{-4}$ |
+| Betas | (0.9, 0.999) |
+| Scheduler | Flat Cosine |
+| Warmup Iterations | 2000 |
+| Total Config Epochs | 68 |
+| No-Aug Epochs | 8 |
 
-HGNetv2 路线：
+这里 Backbone 的学习率明显低于新增加的 STA、Encoder 和 Decoder 模块。
 
-~~~text
-configs/deimv2/
-├── deimv2_hgnetv2_n_coco.yml
-├── deimv2_hgnetv2_pico_coco.yml
-├── deimv2_hgnetv2_femto_coco.yml
-└── deimv2_hgnetv2_atto_coco.yml
-~~~
+这样可以在保留预训练视觉表征的同时，让检测器新模块更快适应目标检测任务。
 
-### 11.3 论文与当前配置的差异：L 模型隐藏维度
+### 17.7 论文 Epoch 与 YAML epoches 为什么不一样？
 
-论文 v5 的 Table 1 将 L 模型的 Encoder/Decoder 隐藏维度列为 256。
+论文 Table 2 中报告的 Epoch 数：
 
-但当前官方 deimv2_dinov3_l_coco.yml 和 Hugging Face L 模型 config.json 中：
+| 模型 | 论文 Epoch |
+|---|---:|
+| X | 50 |
+| L | 60 |
+| M | 90 |
+| S | 120 |
+| Nano | 148 |
+| Pico/Femto/Atto | 468 |
+
+而当前 YAML 中的 epoches：
+
+| 模型 | YAML epoches | 最后 No-Aug 阶段 | 主要增强训练阶段 |
+|---|---:|---:|---:|
+| X | 58 | 8 | 50 |
+| L | 68 | 8 | 60 |
+| M | 102 | 12 | 90 |
+| S | 132 | 12 | 120 |
+| Nano | 160 | 12 | 148 |
+| Pico/Femto/Atto | 500 | 32 | 468 |
+
+所以论文表格和 YAML 的数字看起来不同，是因为配置中还包含最后的无增强训练阶段。
+
+不能只看 epoches 字段就把它和论文中的 Epoch 数直接等同。
+
+### 17.8 完整训练流程
+
+![DEIMv2 完整训练流程](./assets/deimv2-training-pipeline.svg)
+
+训练阶段每个 Iteration 的主要步骤：
+
+1. 读取图片和 COCO 标注。
+2. 执行数据增强。
+3. 前向传播。
+4. 生成 Encoder 候选。
+5. Top-K Query Selection。
+6. 构造 Denoising Query。
+7. Decoder 预测类别和框。
+8. Hungarian Matching。
+9. 计算 MAL、L1、GIoU、FGL、DDF。
+10. 计算辅助输出损失。
+11. 反向传播。
+12. 梯度裁剪。
+13. AdamW 更新参数。
+14. EMA 更新模型权重。
+
+---
+
+## 18. DEIMv2 的推理流程：训练完成后如何检测目标？
+
+### 18.1 推理阶段和训练阶段有什么不同？
+
+推理阶段：
+
+- 不需要 GT。
+- 不执行 Hungarian Matching。
+- 不生成 Denoising Query。
+- 不计算 Loss。
+- 不执行反向传播。
+
+只保留正常的检测路径。
+
+输入：
+
+$$
+X:[B,3,640,640]
+$$
+
+经过 Backbone、Encoder 和 Decoder，输出：
+
+$$
+pred\_logits:[B,300,80]
+$$
+
+$$
+pred\_boxes:[B,300,4]
+$$
+
+### 18.2 分类分数如何计算？
+
+基础配置：
 
 ~~~yaml
-DINOv3STAs:
-  hidden_dim: 224
-
-HybridEncoder:
-  hidden_dim: 224
-
-DEIMTransformer:
-  hidden_dim: 224
+use_focal_loss: True
 ~~~
 
-因此，复现当前官方 L 权重时应使用对应的 224 维配置，而不是仅根据论文 Table 1 手工改成 256。否则可能导致结构与 checkpoint 不匹配。
+因此模型使用 Sigmoid，而不是 Softmax。
 
-这也说明：复现时必须把论文、官方 YAML 和权重配置对应起来。
+$
+Scores=\sigma(pred\_logits)
+$
 
-### 11.4 预训练 Backbone 与检测权重不是一回事
+对于 80 类 COCO，分类输出的最后一维就是 80，而不是额外增加一个 no-object 类别通道。未匹配 Query 在训练时通过全零类别目标接受负样本监督。
 
-官方项目提供两类重要权重：
+每个 Query 对每个类别都有一个独立的分数。
 
-1. **Backbone 预训练权重**：用于初始化 DINOv3 或蒸馏得到的 ViT-Tiny/Tiny+。
-2. **DEIMv2 检测模型权重**：已经完成 COCO 检测训练，包含 Backbone、Encoder、Decoder 等完整参数。
+### 18.3 Top-K 后处理
 
-S/M 使用的 Tiny/Tiny+ 蒸馏 Backbone 与 L/X 使用的官方 DINOv3 Backbone 不是同一份权重。
+PostProcessor 默认：
 
-官方 README 要求将对应 Backbone 权重放入 ckpts，并根据配置文件中的 weights_path 加载。
+~~~yaml
+num_top_queries: 300
+~~~
 
-### 11.5 Hugging Face 官方模型
+将所有 Query 的类别分数展平：
 
-作者在 Hugging Face 的 Intellindust 组织下发布了模型。以下为对应入口：
+$$
+[B,300,80]
+\rightarrow
+[B,24000]
+$$
 
-| 规格 | Hugging Face 模型 |
+然后选择分数最高的 300 个类别预测。
+
+每个展平索引可以反推出：
+
+- 类别 ID。
+- 对应的 Query ID。
+
+然后根据 Query ID 取出对应 Bounding Box。
+
+因此，后处理输出的 300 个结果是类别分数最高的 300 个 Query-Class 组合。
+
+### 18.4 Bounding Box 坐标还原
+
+模型输出归一化的 $cxcywh$：
+
+$$
+[c_x,c_y,w,h]
+$$
+
+首先转换为：
+
+$$
+[x_1,y_1,x_2,y_2]
+$$
+
+再根据原始图片尺寸进行缩放，得到像素坐标。
+
+### 18.5 推理是否需要 NMS？
+
+不需要传统 NMS。
+
+DEIMv2 采用端到端集合预测和一对一训练监督，推理阶段通过 Top-K 选择结果，而不是先生成大量重复框再通过 NMS 抑制。
+
+但要注意：
+
+**无 NMS 不代表模型输出的每一个框都一定正确，也不代表后处理完全不存在。**
+
+实际应用仍然可以根据置信度阈值过滤低分结果。
+
+![DEIMv2 推理完整流程](./assets/deimv2-inference.svg)
+
+---
+
+## 19. DEIMv2-L 完整 Tensor Shape 汇总
+
+以下是本文最重要的一张表。
+
+输入：
+
+$$
+X:[1,3,640,640]
+$$
+
+模型：
+
+DEIMv2-L，80 类，300 个正常 Query。
+
+| 阶段 | 模块 | Tensor Shape | 说明 |
+|---|---|---|---|
+| 1 | Input | $[1,3,640,640]$ | RGB 图片 |
+| 2 | DINOv3 Patch Embedding | $[1,1600,384]$ | 40×40 Patch |
+| 3 | DINOv3 Blocks | 3 × $[1,1600,384]$ | 选取三个中间层 |
+| 4 | Semantic Resize | $[1,384,80,80]$ | P3 |
+|  |  | $[1,384,40,40]$ | P4 |
+|  |  | $[1,384,20,20]$ | P5 |
+| 5 | Spatial Prior | $[1,64,80,80]$ | Detail P3 |
+|  |  | $[1,128,40,40]$ | Detail P4 |
+|  |  | $[1,128,20,20]$ | Detail P5 |
+| 6 | STA Fusion | $[1,224,80,80]$ | P3 |
+|  |  | $[1,224,40,40]$ | P4 |
+|  |  | $[1,224,20,20]$ | P5 |
+| 7 | HybridEncoder | 三个尺度 Shape 不变 | P5 Transformer + FPN/PAN |
+| 8 | Flatten | $[1,8400,224]$ | 多尺度 Memory |
+| 9 | Anchor Generation | $[1,8400,4]$ | 每个位置一个参考框 |
+| 10 | Encoder Score | $[1,8400,80]$ | 80 类 |
+| 11 | Encoder Box | $[1,8400,4]$ | 框修正量 |
+| 12 | Top-K | $[1,300,224]$ | 正常 Query Content |
+| 13 | Initial Ref | $[1,300,4]$ | 初始参考框 |
+| 14 | Denoising | $[1,192,224]$ | 6 GT 示例 |
+| 15 | Decoder Input | $[1,492,224]$ | DN + 正常 Query |
+| 16 | Decoder Self-Attention | $[1,492,224]$ | Query 交互 |
+| 17 | Deformable Cross-Attention | $[1,492,224]$ | 多尺度采样 |
+| 18 | BBox Distribution Head | $[1,492,132]$ | 4×33 |
+| 19 | Integral | $[1,492,4]$ | 四条边距离 |
+| 20 | Decoder Output | $[1,492,80]$ | 分类 Logits |
+|  |  | $[1,492,4]$ | Bounding Box |
+| 21 | Split DN | $[1,300,80]$ | 正常分类结果 |
+|  |  | $[1,300,4]$ | 正常检测框 |
+| 22 | PostProcessor | Top-300 | 最终检测结果 |
+
+如果是纯推理阶段，没有 Denoising Query：
+
+$$
+Q=300
+$$
+
+因此 Decoder 输入变为：
+
+$$
+[1,300,224]
+$$
+
+这就是训练与推理在 Query 维度上的一个重要区别。
+
+---
+
+## 20. 实验结果：DEIMv2 的性能到底如何？
+
+### 20.1 八种模型的 COCO 结果
+
+以下采用官方仓库 Model Zoo 的参数量、AP 和 2026-10-22 修正后的 GFLOPs。
+
+| 模型 | 输入 | 参数量 | GFLOPs | Latency (ms) | COCO AP |
+|---|---:|---:|---:|---:|---:|
+| Atto | 320 | 0.49M | 0.8 | 1.10 | 23.8 |
+| Femto | 416 | 0.96M | 1.7 | 1.45 | 31.0 |
+| Pico | 640 | 1.51M | 5.2 | 2.13 | 38.5 |
+| Nano | 640 | 3.57M | 6.8 | 2.32 | 43.0 |
+| S | 640 | 9.71M | 49.5 | 5.78 | 50.9 |
+| M | 640 | 18.11M | 84.1 | 8.80 | 53.0 |
+| L | 640 | 32.18M | 144.5 | 10.47 | 56.0 |
+| X | 640 | 50.26M | 200.0 | 13.75 | 57.8 |
+
+Latency 为作者仓库 Model Zoo 报告值。README 的模型表格没有在同一位置完整列出硬件、精度和引擎版本等测试条件，因此不能将这些数字当成跨硬件的严格公平比较。
+
+### 20.2 为什么论文中的 FLOPs 与官方仓库不同？
+
+这是 DEIMv2 一个需要特别注意的版本问题。
+
+官方仓库在 2026-10-22 更新说明中明确指出：
+
+之前使用的 FLOPs 统计工具遗漏了 Attention FLOPs，因此原先的 GFLOPs 统计不完整，之后修正了计算逻辑。
+
+例如：
+
+| 模型 | 论文表格旧 GFLOPs | 官方仓库修正值 |
+|---|---:|---:|
+| S | 约 25.6 | 49.5 |
+| M | 约 52.2 | 84.1 |
+| L | 约 96.3 | 144.5 |
+| X | 约 151.6 | 200.0 |
+
+因此，在比较 DEIMv2 的计算量时，应优先使用官方仓库修正后的数值，并说明统计口径。
+
+参数量没有因为这次 FLOPs 统计修正而发生同等变化。
+
+### 20.3 与 DEIM 的对比
+
+论文 Table 3：
+
+| 模型 | DEIM AP | DEIMv2 AP | DEIM AP_S | DEIMv2 AP_S |
+|---|---:|---:|---:|---:|
+| S | 49.0 | 50.9 | 30.4 | 31.4 |
+| M | 52.7 | 53.0 | 35.3 | 34.2 |
+| L | 54.7 | 56.0 | 36.9 | 37.5 |
+| X | 56.5 | 57.8 | 38.8 | 39.2 |
+
+从结果可以看到：
+
+- DEIMv2 在总体 AP 上优于对应的 DEIM 模型。
+- DINOv3 路线对中、大目标的收益更明显。
+- 小目标 AP 的提升并不稳定，M 模型甚至略有下降。
+
+### 20.4 DINOv3 的收益主要来自哪里？
+
+论文指出，DINOv3 带来的主要提升集中在中、大目标。
+
+以 S 为例：
+
+| 指标 | DEIM-S | DEIMv2-S |
+|---|---:|---:|
+| AP | 49.0 | 50.9 |
+| AP_S | 30.4 | 31.4 |
+| AP_M | 52.6 | 55.3 |
+| AP_L | 65.7 | 70.3 |
+
+可以看到，中目标和大目标的提升明显高于小目标。
+
+这说明：
+
+**DINOv3 的强语义表达并不等同于天然具备极强的小目标定位能力。**
+
+论文也指出，DINOv3 更擅长捕获全局语义，但细粒度细节表达仍然存在挑战。
+
+### 20.5 轻量模型的结果
+
+DEIMv2-Pico：
+
+- 参数量约 1.51M。
+- COCO AP 38.5。
+- 与 YOLOv10-N 的 AP 相近，但参数量更少。
+
+DEIMv2-Atto：
+
+- 参数量约 0.49M。
+- COCO AP 23.8。
+
+这些模型的意义在于提供非常小的模型规模，而不是在所有任务中都超过大型 DINOv3 路线。
+
+### 20.6 论文实验能够证明什么，不能证明什么？
+
+论文的 COCO 结果说明：
+
+- DINOv3 能够有效适配实时 DETR 检测器。
+- STA 能够把 ViT 特征转换为多尺度检测特征。
+- 多种规格能够覆盖从轻量到高精度的不同算力预算。
+- Copy-Blend 和 Efficient Decoder 是整体设计的一部分。
+
+但不能据此直接推出：
+
+- DINOv3 对任何领域都一定优于 CNN。
+- DEIMv2 一定适合所有密集小目标检测任务。
+- AP 提升一定来自某一个单独模块。
+- FLOPs 更低就一定推理更快。
+- COCO 上的 AP 可以直接代表农业、工业或遥感任务的效果。
+
+---
+
+## 21. DEIMv2 相较已有方法真正改变了什么？
+
+### 21.1 相较原始 DETR
+
+- Query 不再只是固定的可学习 Embedding，而是从 Encoder Top-K 候选中初始化。
+- 引入多尺度特征。
+- 使用 Multi-Scale Deformable Cross-Attention。
+- 使用 Denoising Query。
+- 使用 FDR 进行边界框分布细化。
+- 训练损失和匹配策略更复杂。
+
+### 21.2 相较 RT-DETR / RT-DETRv2
+
+DEIMv2 沿用实时 DETR 的整体结构，但主要改动集中在：
+
+- 使用 DINOv3 + STA 的 Backbone 路线。
+- 为超轻量模型提供 HGNetv2 分支。
+- 使用 DEIM 的 Dense O2O 和 MAL。
+- 使用 Copy-Blend 增强。
+- 对 Decoder 使用 SwiGLU、RMSNorm 和共享 Query Position Embedding。
+- 继承 D-FINE 风格的分布式定位细化。
+
+### 21.3 相较 DEIM
+
+DEIM 的主要贡献集中在训练策略：
+
+- Dense O2O。
+- MAL。
+
+DEIMv2 在此基础上进一步加入：
+
+- DINOv3 Backbone。
+- STA。
+- Efficient Decoder。
+- Copy-Blend。
+
+因此，DEIMv2 不是对 DEIM 的简单加深或加宽，而是同时改进 Backbone、特征适配、Decoder 和训练增强。
+
+### 21.4 相较 D-FINE
+
+DEIMv2 使用了 D-FINE 风格的分布回归与定位损失，但其核心研究重点并不等同于 D-FINE。
+
+D-FINE 的核心研究问题是重新定义 DETR 的边界框回归任务；DEIMv2 的核心研究问题是如何把 DINOv3 适配到实时目标检测框架，并兼顾轻量模型。
+
+---
+
+## 22. DEIMv2 的局限性与实际应用分析
+
+### 22.1 小目标并不是 DINOv3 路线的明显优势
+
+DEIMv2 的论文结果已经说明，DINOv3 路线对中、大目标的提升更加明显，小目标 AP 的提升相对有限。
+
+这和 DINOv3 的特征特点有关：
+
+- ViT Patch Size 为 16。
+- 原生 Patch 特征在空间上比较粗。
+- STA 通过插值和 CNN 局部细节分支改善多尺度表达。
+- 但插值本身不会恢复已经丢失的原始图像细节。
+
+因此，STA 不能被理解为一个能够自动解决极小目标检测问题的模块。
+
+### 22.2 300 个 Query 对密集目标数量有什么影响？
+
+DEIMv2-L 默认：
+
+$$
+num\_queries=300
+$$
+
+训练时正常 Query 与 GT 一对一匹配。
+
+如果一张图片中有 300 个真实目标，300 个 Query 已经全部处于匹配容量上限。
+
+如果图片中目标数量超过 300，正常 Query 数量就不足以为每个 GT 分配一个独立 Query。
+
+这并不意味着所有 300 个目标都一定能正确检出；Query 数量只是模型能够输出的预测槽位上限之一。
+
+对于密集目标任务，需要特别关注：
+
+- 每张图片的目标数量分布。
+- Query 数量是否足够。
+- 输入分辨率是否能保留目标信息。
+- 是否需要切图或滑窗检测。
+- 是否需要修改 num_queries。
+- 数据增强后单图目标数量是否过高。
+
+### 22.3 5–10 px 目标对 ViT-Small/16 意味着什么？
+
+以 $640\times640$ 输入为例，DINOv3 ViT-Small/16 的一个 Patch 对应原图：
+
+$$
+16\times16
+$$
+
+如果目标只有 5–10 px，那么它的宽、高都可能小于一个 Patch 的边长。
+
+虽然 STA 还有 CNN 局部细节路径，但最终输出的检测特征仍然主要是：
+
+- P3/8。
+- P4/16。
+- P5/32。
+
+因此，目标可能在 Backbone 的早期下采样过程中已经损失大量空间信息。
+
+### 22.4 对 1220×1024 的田间图片有什么影响？
+
+如果将 $1220\times1024$ 图片直接缩放到 $640\times640$，宽、高缩放比例不同。
+
+宽方向：
+
+$$
+s_w=\frac{640}{1220}\approx0.525
+$$
+
+高方向：
+
+$$
+s_h=\frac{640}{1024}=0.625
+$$
+
+原始 5–10 px 目标会变为：
+
+- 宽方向约 2.6–5.3 px。
+- 高方向约 3.1–6.3 px。
+
+这对 ViT-Small/16 是非常困难的情况。
+
+因此，不能只因为 DEIMv2-L 使用了 DINOv3，就认为它一定比 YOLO 或其他 CNN 检测器更适合这种小目标任务。
+
+### 22.5 如果提高输入分辨率，需要修改什么？
+
+不能只修改训练 Transform 中的 Resize。
+
+还需要同步检查：
+
+1. eval_spatial_size。
+2. HybridEncoder 的位置编码缓存。
+3. DEIMTransformer 的 Anchor 缓存。
+4. 训练和验证的图片尺寸。
+5. 显存和 Batch Size。
+6. Decoder 的多尺度特征长度。
+7. ONNX / TensorRT 是否支持对应动态尺寸。
+
+例如，将输入提高到 $960\times960$：
+
+- ViT Patch 网格变成 $60\times60$。
+- P3 变成 $120\times120$。
+- P4 变成 $60\times60$。
+- P5 变成 $30\times30$。
+
+多尺度 Token 总数：
+
+$$
+120^2+60^2+30^2=18900
+$$
+
+相比 640 输入的 8400 个 Token，数量增加超过一倍。
+
+因此，提高分辨率会明显增加计算和显存开销。
+
+### 22.6 对密集植物检测的初步判断
+
+结合模型结构和论文实验，可以得出以下判断：
+
+- DINOv3 的语义特征有价值，但论文没有证明它能显著解决极小目标问题。
+- STA 的 CNN 分支可以补充局部细节，但输出尺度仍从 1/8 开始，没有原生 P2/4 检测头。
+- 300 个 Query 对每张图片 300 株目标的场景已经接近容量上限。
+- Copy-Blend 可以增加训练目标数量，但增强策略需要保证新目标的标签位置和图像内容一致。
+- 提高输入分辨率或采用切图方案，可能比单纯换更大的 Backbone 更直接，但需要重新验证训练和部署成本。
+
+如果要把 DEIMv2 用于 5–10 px、每图 50–300 株的植物检测任务，建议先做以下对照实验：
+
+1. DEIMv2-S 与 DEIMv2-L。
+2. 640 与 960 输入。
+3. 原始整图与滑窗切图。
+4. 默认 300 Query 与增加 Query 数量。
+5. 默认 P3/P4/P5 与增加 P2/4 特征路径。
+6. 默认增强与针对密集植物的 Copy-Blend 策略。
+
+这些是基于模型结构的实验建议，不是论文已经验证的结论。
+
+---
+
+## 23. 如何阅读 DEIMv2 官方源码？
+
+建议按照真实数据流阅读，不必从仓库第一个文件开始逐行看。
+
+### 23.1 模型入口
+
+| 文件 | 主要内容 |
 |---|---|
-| S | [DEIMv2_DINOv3_S_COCO](https://huggingface.co/Intellindust/DEIMv2_DINOv3_S_COCO) |
-| M | [DEIMv2_DINOv3_M_COCO](https://huggingface.co/Intellindust/DEIMv2_DINOv3_M_COCO) |
-| L | [DEIMv2_DINOv3_L_COCO](https://huggingface.co/Intellindust/DEIMv2_DINOv3_L_COCO) |
-| X | [DEIMv2_DINOv3_X_COCO](https://huggingface.co/Intellindust/DEIMv2_DINOv3_X_COCO) |
-| Nano | [DEIMv2_HGNetv2_N_COCO](https://huggingface.co/Intellindust/DEIMv2_HGNetv2_N_COCO) |
-| Pico | [DEIMv2_HGNetv2_PICO_COCO](https://huggingface.co/Intellindust/DEIMv2_HGNetv2_PICO_COCO) |
-| Femto | [DEIMv2_HGNetv2_FEMTO_COCO](https://huggingface.co/Intellindust/DEIMv2_HGNetv2_FEMTO_COCO) |
-| Atto | [DEIMv2_HGNetv2_ATTO_COCO](https://huggingface.co/Intellindust/DEIMv2_HGNetv2_ATTO_COCO) |
+| engine/backbone/dinov3_adapter.py | DINOv3STAs、SpatialPriorModulev2 |
+| engine/backbone/vit_tiny.py | ViT-Tiny / Tiny+ |
+| engine/backbone/hgnetv2.py | HGNetv2 Backbone |
+| engine/deim/hybrid_encoder.py | HybridEncoder、FPN、PAN、RepNCSPELAN5 |
+| engine/deim/lite_encoder.py | LiteEncoder、GAP_Fusion |
+| engine/deim/deim_decoder.py | DEIMTransformer、Query Selection、Decoder |
+| engine/deim/dfine_decoder.py | Deformable Attention、Integral、LQE 等 |
+| engine/deim/deim_utils.py | RMSNorm、SwiGLUFFN、Gate、MLP |
 
-Hugging Face 模型配置文件可以帮助确认具体的隐藏维度、层数、特征尺度和 Query 数。需要注意，作者 Hub 上的模型使用 PyTorchModelHubMixin 方式发布；不要把社区转换权重或其他框架的模型卡直接当成作者原始权重。
+### 23.2 训练与 Loss
 
-## 十二、训练、推理与部署
+| 文件 | 主要内容 |
+|---|---|
+| engine/deim/denoising.py | Denoising Query 构造 |
+| engine/deim/matcher.py | Hungarian Matching 与后期匹配成本 |
+| engine/deim/deim_criterion.py | MAL、BBox、FGL、DDF 和辅助损失 |
+| engine/solver/det_solver.py | 训练 Solver |
+| engine/solver/det_engine.py | 训练与验证循环 |
+| engine/data/dataloader.py | Batch、MixUp、Copy-Blend 等数据处理 |
 
-### 12.1 环境准备
+### 23.3 配置文件
 
-官方 README 推荐 Python 3.11，并说明测试过 PyTorch 2.4.1 / 2.5.1。
+| 文件 | 用途 |
+|---|---|
+| configs/base/deimv2.yml | 模型默认参数、Decoder、Query、Loss、增强等 |
+| configs/deimv2/deimv2_dinov3_l_coco.yml | DEIMv2-L |
+| configs/deimv2/deimv2_dinov3_x_coco.yml | DEIMv2-X |
+| configs/deimv2/deimv2_dinov3_s_coco.yml | DEIMv2-S |
+| configs/deimv2/deimv2_dinov3_m_coco.yml | DEIMv2-M |
+| configs/deimv2/deimv2_hgnetv2_n_coco.yml | Nano |
+| configs/deimv2/deimv2_hgnetv2_pico_coco.yml | Pico |
+
+### 23.4 论文与源码之间的重要差异
+
+#### 差异一：L 模型隐藏维度
+
+论文 Table 1 中 L 的 Encoder / Decoder Dimension 标为 256。
+
+但本文核对的官方 GitHub L YAML 和官方发布模型配置使用：
+
+$$
+hidden\_dim=224
+$$
+
+本文的 Tensor Shape 推导以 224 为准，因为它来自具体配置和实现。
+
+#### 差异二：S 模型 interaction_indexes
+
+当前 GitHub 主线配置中的 S 模型为：
+
+~~~yaml
+interaction_indexes: [3, 7, 11]
+~~~
+
+作者 Hugging Face 发布的 S 模型 config.json 中则显示：
+
+~~~json
+"interaction_indexes": [5, 8, 11]
+~~~
+
+这说明训练配置和发布权重配置存在版本差异。复现时应使用与目标权重匹配的配置，不能随意把两者混合。
+
+#### 差异三：FLOPs 统计
+
+官方仓库 2026-10-22 明确修正了 FLOPs 统计逻辑，因为此前的工具遗漏 Attention FLOPs。
+
+因此，旧论文表格与当前 README 的 GFLOPs 可能不同。另外，论文引言中曾出现 DEIMv2-X 为 57.6 AP 的表述，而 Table 3 和结论报告 57.8 AP；本文以论文 Table 3 和官方 Model Zoo 的 57.8 为准。
+
+#### 差异四：Copy-Blend 的对象区域
+
+论文使用“添加不带背景的新对象”的描述，但当前源码主要依据 Bounding Box 裁剪矩形区域。它不等于实例 Mask 级别的精确抠图。
+
+### 23.5 预训练 Backbone 与检测权重不是一回事
+
+DEIMv2 训练需要区分：
+
+**预训练 Backbone 权重：**
+
+- L：DINOv3 ViT-Small。
+- X：DINOv3 ViT-Small+。
+- S：作者蒸馏的 ViT-Tiny。
+- M：作者蒸馏的 ViT-Tiny+。
+
+**检测器完整权重：**
+
+包含：
+
+- Backbone。
+- STA 或 LiteEncoder。
+- HybridEncoder。
+- Decoder。
+- 分类与框回归 Head。
+
+如果只是下载 DINOv3 Backbone 权重，并不意味着已经拥有训练好的 DEIMv2 检测器。
+
+### 23.6 Hugging Face 官方模型
+
+作者发布的模型位于：
+
+[https://huggingface.co/Intellindust](https://huggingface.co/Intellindust)
+
+README 中提供了 S/M/L/X 和 HGNetv2 轻量模型的下载入口。
+
+加载检测器时需要同时匹配模型配置和权重，不能只把一个 DINOv3 预训练权重当作完整检测模型加载。
+
+---
+
+## 24. 训练、推理与部署
+
+### 24.1 环境准备
+
+官方 README 推荐：
 
 ~~~bash
 conda create -n deimv2 python=3.11 -y
@@ -1407,13 +3213,28 @@ conda activate deimv2
 pip install -r requirements.txt
 ~~~
 
-建议优先按照官方仓库的依赖文件安装，不要仅凭其他 DETR 项目的环境配置推测兼容性。
+README 提到作者测试过 PyTorch 2.5.1 和 2.4.1，并建议 PyTorch 2.0 或更高版本。
 
-### 12.2 自定义数据集
+具体依赖版本应以仓库当前 requirements.txt 为准。
 
-官方代码支持 COCO 格式数据集。
+### 24.2 预训练 Backbone 准备
 
-基本目录结构：
+HGNetv2 模型会在训练时自动下载 Backbone 权重。
+
+DINOv3 路线需要提前准备 Backbone：
+
+- L：DINOv3 ViT-Small。
+- X：DINOv3 ViT-Small+。
+- S：作者提供的 ViT-Tiny 蒸馏权重。
+- M：作者提供的 ViT-Tiny+ 蒸馏权重。
+
+按官方说明放入 ckpts 目录。
+
+### 24.3 自定义数据集
+
+官方支持 COCO 格式数据集。
+
+需要准备：
 
 ~~~text
 dataset/
@@ -1425,157 +3246,149 @@ dataset/
     └── instances_val.json
 ~~~
 
-自定义类别时，需要修改数据集配置：
+自定义数据集时需要修改：
 
-- 设置正确的 num_classes。
-- 将 remap_mscoco_category 设置为 False。
-- 修改训练和验证图片目录、标注 JSON 路径。
-- 确认类别 ID 连续且与模型分类头定义一致。
+- num_classes。
+- remap_mscoco_category=False。
+- train_dataloader 的图片目录和标注路径。
+- val_dataloader 的图片目录和标注路径。
 
-ViT 路线的配置包含 ImageNet Mean/Std Normalize；HGNetv2 路线的预处理配置不完全相同。自定义训练时应沿用所选规格 YAML 的预处理方式，不要将两条路线的预处理设置随意混用。
+类别 ID 和 COCO 类别映射要保持一致。
 
-### 12.3 训练命令
+### 24.4 训练命令
 
-ViT 路线，例如 DEIMv2-S：
-
-~~~bash
-CUDA_VISIBLE_DEVICES=0,1,2,3 \
-torchrun --master_port=7777 --nproc_per_node=4 \
-train.py \
--c configs/deimv2/deimv2_dinov3_s_coco.yml \
---use-amp --seed=0
-~~~
-
-HGNetv2 路线，例如 DEIMv2-Nano：
+以 DEIMv2-L 为例：
 
 ~~~bash
 CUDA_VISIBLE_DEVICES=0,1,2,3 \
 torchrun --master_port=7777 --nproc_per_node=4 \
 train.py \
--c configs/deimv2/deimv2_hgnetv2_n_coco.yml \
---use-amp --seed=0
+-c configs/deimv2/deimv2_dinov3_l_coco.yml \
+--use-amp \
+--seed=0
 ~~~
 
-其中 nproc_per_node 需要根据实际 GPU 数量修改。
-
-### 12.4 测试与微调
-
-测试已有权重：
+### 24.5 测试命令
 
 ~~~bash
-torchrun --nproc_per_node=4 train.py \
--c configs/deimv2/deimv2_dinov3_s_coco.yml \
---test-only -r model.pth
-~~~
-
-从已有权重继续微调：
-
-~~~bash
-torchrun --nproc_per_node=4 train.py \
--c configs/deimv2/deimv2_dinov3_s_coco.yml \
---use-amp --seed=0 -t model.pth
-~~~
-
-具体参数含义和训练恢复方式以官方 train.py 与 README 为准。
-
-### 12.5 ONNX 导出
-
-官方导出脚本：
-
-~~~bash
-pip install onnx onnxsim
-
-python tools/deployment/export_onnx.py \
---check \
--c configs/deimv2/deimv2_dinov3_s_coco.yml \
+CUDA_VISIBLE_DEVICES=0,1,2,3 \
+torchrun --master_port=7777 --nproc_per_node=4 \
+train.py \
+-c configs/deimv2/deimv2_dinov3_l_coco.yml \
+--test-only \
 -r model.pth
 ~~~
 
-导出脚本将模型转换为 Deploy 模式，并把模型与 PostProcessor 封装在同一个导出模型中。
-
-ONNX 输入：
-
-| 输入 | 形状示意 | 含义 |
-|---|---|---|
-| images | [N, 3, H, W] | 输入图像 |
-| orig_target_sizes | [N, 2] | 原图高度和宽度 |
-
-输出：
-
-- labels
-- boxes
-- scores
-
-脚本默认使用 ONNX Opset 17，并将 Batch 维度设为动态维度。空间尺寸通常仍由配置文件中的 eval_spatial_size 决定。
-
-### 12.6 TensorRT 部署
-
-官方 README 给出的基本转换方式：
+### 24.6 微调命令
 
 ~~~bash
-trtexec --onnx="model.onnx" --saveEngine="model.engine" --fp16
+CUDA_VISIBLE_DEVICES=0,1,2,3 \
+torchrun --master_port=7777 --nproc_per_node=4 \
+train.py \
+-c configs/deimv2/deimv2_dinov3_l_coco.yml \
+--use-amp \
+--seed=0 \
+-t model.pth
 ~~~
 
-**版本注意事项：**
+### 24.7 ONNX / TensorRT 部署注意事项
 
-- 官方建议 FP16 推理使用 TensorRT 10.6 或更高版本。
-- README 指出 TensorRT 10.4 的 FP16 推理可能产生错误输出。
-- 使用较旧版本时，应考虑 FP32，并且必须对导出的 Engine 做数值和检测精度验证。
+官方导出流程：
 
-不要仅凭 ONNX 导出成功就认为 TensorRT 结果正确。建议使用同一批图片比较 PyTorch、ONNX Runtime 和 TensorRT 的类别、置信度、框坐标与最终 AP。
+~~~bash
+pip install onnx onnxsim
+python tools/deployment/export_onnx.py --check \\
+  -c configs/deimv2/deimv2_dinov3_l_coco.yml \\
+  -r model.pth
+trtexec --onnx=model.onnx --saveEngine=model.engine --fp16
+~~~
 
-## 十三、总结：DEIMv2 的真正价值
+部署时需要检查：
 
-DEIMv2 的核心不是提出一种完全不同于 DETR 的新检测范式，而是围绕实时检测的精度、计算量和模型规模进行系统设计。
+1. 输入图片的尺寸与训练配置一致。
+2. 输出的类别数和 Query 数量。
+3. PostProcessor 是否已经合并到导出图中。
+4. 是否需要在模型外部完成坐标还原。
+5. FP16 下 Deformable Attention 的数值稳定性。
+6. TensorRT 对 Grid Sample、动态 Shape 和相关算子的支持情况。
 
-它最值得理解的地方有四个：
+官方 README 特别提醒：
 
-1. **DINOv3 + STA**：将自监督 ViT 的高层语义特征与轻量 CNN 的局部空间细节结合，适配多尺度检测。
-2. **双 Backbone 路线**：较大模型使用 DINOv3/蒸馏 ViT，极轻量模型使用裁剪 HGNetv2，覆盖不同部署预算。
-3. **高效 Decoder 与定位细化**：使用多尺度可变形注意力、SwiGLU、RMSNorm、共享 Query Position Embedding 和 D-FINE 风格分布式定位。
-4. **Dense O2O + MAL + Copy-Blend**：从图像级到对象级增加训练监督，并让分类目标感知匹配质量。
+**FP16 推理建议使用 TensorRT 10.6 或更高版本，以保证稳定执行和正确检测结果。** TensorRT 10.4 的 FP16 推理存在可能输出错误的已知问题；旧版本应使用 FP32，或对导出 Engine 和端到端结果进行严格验证。
 
-但也需要正确理解它的边界：
+不要只根据 ONNX 能够导出就认为 TensorRT 部署已经验证通过。还需要对照 PyTorch、ONNX Runtime 和 TensorRT 的输出进行数值与检测结果检查。
 
-- DINOv3 带来的精度收益主要体现在中、大目标，小目标提升有限。
-- ViT 的 Patch 特征上采样不等于恢复原始细节。
-- S/M/L 的计算量并不一定低于同规模的 DEIM CNN 模型。
-- 论文没有完整的逐模块消融表，无法将整体提升精确分配到某一个设计。
-- 论文、当前 YAML 和 Hub 配置之间存在少量版本差异，复现必须核对具体规格。
+### 24.8 许可证与商业使用
 
-如果要深入研究，我建议按照以下顺序阅读代码：
+DEIMv2 当前仓库使用作者自定义的 DEIMv2 License。
 
-**dinov3_adapter.py → hybrid_encoder.py → deim_decoder.py → deim_criterion.py → dataloader.py → postprocessor.py。**
+该许可证允许学术研究、教育、个人实验和其他非商业用途；商业部署、商业产品集成、付费推理服务等需要向作者申请单独的商业许可。
 
-这条路径能够从图像输入一路追踪到最终检测结果，也能把论文中的 STA、Dense O2O、MAL、FGL、DDF 与实际代码一一对应。
+因此，在用于商业产品或实际生产环境之前，必须先确认：
+
+- DEIMv2 源码和权重的授权。
+- DINOv3 第三方权重的授权。
+- 其他第三方依赖和模型的授权。
+
+不能把 GitHub 可以免费下载等同于允许商业使用。
+
+---
+
+## 25. 总结：理解 DEIMv2 最重要的是什么？
+
+如果只记住 DEIMv2 的核心数据流，可以记住下面这句话：
+
+**DINOv3 或 HGNetv2 从图片中提取特征；STA 或 LiteEncoder 将特征适配为检测所需的多尺度表示；HybridEncoder 进行尺度内交互和跨尺度融合；Encoder 对空间位置生成候选预测并选出 Top-K Query；Decoder 通过 Self-Attention 和 Multi-Scale Deformable Cross-Attention 逐层细化 Query；最后使用分类 Head 和分布式 Bounding Box Head 输出检测结果。训练阶段则通过 Hungarian Matching、Denoising Query、MAL、FGL、DDF 和 Dense O2O 提供监督。**
+
+最重要的几个理解点：
+
+1. DEIMv2-L 使用的是 DINOv3 ViT-Small，而不是 DINOv3 ViT-L。
+2. STA 不只是对 ViT 特征进行上采样，还包含从原图提取局部细节的 CNN 分支。
+3. HybridEncoder 中的 FPN + PAN 在当前 DEIM 配置下使用 Sum 融合，不是 YOLO 常见的 Concat。
+4. Decoder 的 Query 默认来自 Encoder Top-K，而不是原始 DETR 的可学习 Query Content。
+5. Denoising Query 数量根据 Batch 中 GT 数量动态变化，num_denoising=100 不等于实际固定 100 个。
+6. Decoder 使用分布式回归，132 个 Logits 表示四条边各自 33 个离散区间。
+7. Hungarian Matching 不参与反向传播；它只确定预测与 GT 的对应关系。
+8. DINOv3 带来的收益主要体现在中、大目标，小目标提升并不明显。
+9. 对极小、密集目标，输入分辨率、Query 数量、特征步长和标签质量仍然是关键因素。
+
+理解这些内容后，再阅读 DEIMv2 的官方源码，就可以把论文中的模块名称和实际执行的数据流对应起来。
+
+---
 
 ## 参考资料
 
 ### 论文
 
-1. [Real-Time Object Detection Meets DINOv3（DEIMv2，arXiv v5）](https://arxiv.org/abs/2509.20787v5)
-2. [DEIM: DETR with Improved Matching for Fast Convergence（CVPR 2025）](https://openaccess.thecvf.com/content/CVPR2025/html/Huang_DEIM_DETR_with_Improved_Matching_for_Fast_Convergence_CVPR_2025_paper.html)
-3. [D-FINE: Redefine Regression Task in DETRs as Fine-grained Distribution Refinement（ICLR 2025）](https://arxiv.org/abs/2410.13842)
-4. [DINOv3（2025）](https://arxiv.org/abs/2508.10104)
-5. [RT-DETR: DETRs Beat YOLOs on Real-time Object Detection](https://arxiv.org/abs/2304.08069)
+1. Huang et al., [Real-Time Object Detection Meets DINOv3，arXiv 2025/2026](https://arxiv.org/abs/2509.20787v5)。
+2. Huang et al., [DEIM: DETR with Improved Matching for Fast Convergence，CVPR 2025](https://arxiv.org/abs/2412.04234)。
+3. Peng et al., [D-FINE: Redefine Regression Task in DETRs as Fine-grained Distribution Refinement，ICLR 2025](https://arxiv.org/abs/2410.13842)。
+4. Oquab et al., [DINOv3](https://arxiv.org/abs/2508.10104)。
+5. Lv et al., [RT-DETRv2: Improved Baseline with Bag-of-Freebies for Real-Time Detection Transformer](https://arxiv.org/abs/2407.17140)。
+6. Zhu et al., [Deformable DETR: Deformable Transformers for End-to-End Object Detection](https://arxiv.org/abs/2010.04159)。
+7. Dosovitskiy et al., [An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale](https://arxiv.org/abs/2010.11929)。
+8. Cui et al., [Beyond Self-Supervision: A Simple Yet Effective Network Distillation Alternative to Improve Backbones（HGNetv2）](https://arxiv.org/abs/2103.17239)。
 
 ### 官方代码与模型
 
-1. [DEIMv2 官方仓库](https://github.com/Intellindust-AI-Lab/DEIMv2)
-2. [DEIMv2 代码核对版本 f005f50](https://github.com/Intellindust-AI-Lab/DEIMv2/tree/f005f50ce565e63f6c298feccb51901a98c3d035)
-3. [DINOv3 官方仓库](https://github.com/facebookresearch/dinov3)
-4. [DEIMv2 作者 Hugging Face 组织](https://huggingface.co/Intellindust)
-5. [DEIMv2 项目页面](https://intellindust-ai-lab.github.io/projects/DEIMv2/)
+9. [DEIMv2 官方 GitHub 仓库](https://github.com/Intellindust-AI-Lab/DEIMv2)。
+10. [本文核对的 DEIMv2 源码提交](https://github.com/Intellindust-AI-Lab/DEIMv2/tree/f005f50ce565e63f6c298feccb51901a98c3d035)。
+11. [DEIMv2 官方 Hugging Face 组织](https://huggingface.co/Intellindust)。
+12. [DINOv3 官方 GitHub](https://github.com/facebookresearch/dinov3)。
+13. [DINOv3 官方模型页面](https://ai.meta.com/dinov3/)。
+14. [DEIMv2 官方项目页面](https://intellindust-ai-lab.github.io/projects/DEIMv2/)。
+15. [DEIMv2 License](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/main/LICENSE.md)。
 
 ### 关键源码
 
-- [DINOv3 Adapter / STA](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/backbone/dinov3_adapter.py)
-- [ViT-Tiny](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/backbone/vit_tiny.py)
-- [HybridEncoder](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/hybrid_encoder.py)
-- [LiteEncoder](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/lite_encoder.py)
-- [DEIM Decoder](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/deim_decoder.py)
-- [DEIM Criterion](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/deim_criterion.py)
-- [Matcher](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/matcher.py)
-- [DataLoader 与 Copy-Blend](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/data/dataloader.py)
-- [PostProcessor](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/postprocessor.py)
-- [ONNX Export](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/tools/deployment/export_onnx.py)
+16. [dinov3_adapter.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/backbone/dinov3_adapter.py)：DINOv3STAs 和 SpatialPriorModulev2。
+17. [hybrid_encoder.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/hybrid_encoder.py)：HybridEncoder、FPN、PAN 和 RepNCSPELAN。
+18. [lite_encoder.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/lite_encoder.py)：LiteEncoder 和 GAP_Fusion。
+19. [deim_decoder.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/deim_decoder.py)：DEIMTransformer、Anchor Generation、Top-K Query Selection 和 Decoder。
+20. [dfine_decoder.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/dfine_decoder.py)：Multi-Scale Deformable Attention、Integral 和 LQE。
+21. [deim_criterion.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/deim_criterion.py)：MAL、BBox、FGL、DDF 和辅助损失。
+22. [matcher.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/matcher.py)：Hungarian Matching 与后期匹配成本切换。
+23. [denoising.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/denoising.py)：Denoising Query 构造。
+24. [postprocessor.py](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/engine/deim/postprocessor.py)：Sigmoid、Top-K 和 Bounding Box 坐标还原。
+25. [DEIMv2-L 配置](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/configs/deimv2/deimv2_dinov3_l_coco.yml)。
+26. [DEIMv2 基础配置](https://github.com/Intellindust-AI-Lab/DEIMv2/blob/f005f50ce565e63f6c298feccb51901a98c3d035/configs/base/deimv2.yml)。

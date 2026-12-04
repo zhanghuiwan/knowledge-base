@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1050" viewBox="0 0 1500 1050" role="img" aria-labelledby="title desc">
+<title id="title">DEIMv2 Spatial Tuning Adapter</title><desc id="desc">DINOv3 intermediate features are resized to three scales and fused with CNN spatial prior features.</desc>
+<defs><marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker><style>
+text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}.h{font-size:32px;font-weight:700}.t{font-size:22px;font-weight:650}.s{font-size:17px;fill:#475569}.tiny{font-size:15px;fill:#64748b}.box{stroke-width:2.3;rx:16}.line{stroke:#64748b;stroke-width:2.8;fill:none;marker-end:url(#a)}
+</style></defs><rect width="1500" height="1050" fill="#fbfcfe"/><text x="750" y="55" text-anchor="middle" class="h">STA：DINOv3 语义特征 + CNN 局部细节</text>
+<rect x="80" y="110" width="400" height="95" class="box" fill="#eef2f7" stroke="#64748b"/><text x="280" y="150" text-anchor="middle" class="t">Input Image</text><text x="280" y="181" text-anchor="middle" class="s">[B, 3, 640, 640]</text>
+<path d="M280 205 V255" class="line"/>
+<rect x="60" y="265" width="440" height="120" class="box" fill="#e8f1fb" stroke="#4f83b7"/><text x="280" y="308" text-anchor="middle" class="t">DINOv3 ViT-Small/16</text><text x="280" y="345" text-anchor="middle" class="s">Blocks 6 / 9 / 12 · each [B,1600,384]</text><text x="280" y="369" text-anchor="middle" class="tiny">Reshape to [B,384,40,40]</text>
+<path d="M280 385 V430" class="line"/>
+<rect x="70" y="440" width="420" height="100" class="box" fill="#e8f1fb" stroke="#4f83b7"/><text x="280" y="480" text-anchor="middle" class="t">Bilinear Resize</text><text x="280" y="514" text-anchor="middle" class="s">80×80 / 40×40 / 20×20</text>
+<path d="M500 490 H585" class="line"/>
+<rect x="590" y="425" width="280" height="130" class="box" fill="#fff4e5" stroke="#c28b3c"/><text x="730" y="470" text-anchor="middle" class="t">Semantic Scales</text><text x="730" y="505" text-anchor="middle" class="s">P3: [B,384,80,80]</text><text x="730" y="532" text-anchor="middle" class="s">P4 / P5: 40×40 / 20×20</text>
+<path d="M280 205 V600" class="line"/>
+<rect x="60" y="610" width="440" height="110" class="box" fill="#e9f5f0" stroke="#438b72"/><text x="280" y="652" text-anchor="middle" class="t">Spatial Prior CNN</text><text x="280" y="688" text-anchor="middle" class="s">Stem → Conv2 → Conv3 → Conv4</text>
+<path d="M500 665 H585" class="line"/>
+<rect x="590" y="600" width="280" height="135" class="box" fill="#e9f5f0" stroke="#438b72"/><text x="730" y="642" text-anchor="middle" class="t">Detail Scales</text><text x="730" y="678" text-anchor="middle" class="s">P3: [B,64,80,80]</text><text x="730" y="707" text-anchor="middle" class="s">P4/P5: [B,128,H,W]</text>
+<path d="M870 490 H950 V570" class="line"/><path d="M870 665 H950 V610" class="line"/>
+<rect x="960" y="550" width="230" height="120" class="box" fill="#f5effb" stroke="#9274b8"/><text x="1075" y="595" text-anchor="middle" class="t">Concat</text><text x="1075" y="632" text-anchor="middle" class="s">Same H × W</text>
+<path d="M1190 610 H1240" class="line"/>
+<rect x="1250" y="525" width="220" height="170" class="box" fill="#e8f1fb" stroke="#4f83b7"/><text x="1360" y="570" text-anchor="middle" class="t">1×1 Conv</text><text x="1360" y="607" text-anchor="middle" class="s">448 / 512 → 224</text><text x="1360" y="640" text-anchor="middle" class="s">SyncBatchNorm</text><text x="1360" y="673" text-anchor="middle" class="tiny">Trainable projection</text>
+<path d="M1360 695 V770" class="line"/>
+<rect x="930" y="780" width="500" height="125" class="box" fill="#e9f5f0" stroke="#438b72"/><text x="1180" y="825" text-anchor="middle" class="t">STA Outputs</text><text x="1180" y="862" text-anchor="middle" class="s">P3 [B,224,80,80] · P4 [B,224,40,40]</text><text x="1180" y="890" text-anchor="middle" class="s">P5 [B,224,20,20]</text>
+</svg>
