@@ -21,7 +21,7 @@ text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
 <path d="M800 225 V275" class="line"/>
 <rect x="580" y="285" width="440" height="100" class="box" fill="#f5effb" stroke="#9274b8"/>
 <text x="800" y="325" text-anchor="middle" class="t">Query Position MLP</text><text x="800" y="357" text-anchor="middle" class="s">[B,Q,4] → [B,Q,256]</text>
-<text x="800" y="415" text-anchor="middle" class="tiny">同一 MLP 参数跨层共享；每层根据当前参考框重新计算位置向量</text>
+<text x="800" y="415" text-anchor="middle" class="tiny">初始参考框计算一次；DEIMv2-X 六层复用同一位置编码</text>
 
 <path d="M300 225 V465 H800 V495" class="line"/>
 <path d="M800 385 V495" class="line"/>
