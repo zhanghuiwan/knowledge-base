@@ -1,14 +1,49 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="900" viewBox="0 0 1500 900" role="img" aria-labelledby="title desc">
-<title id="title">Fine-grained Distribution Refinement</title><desc id="desc">Four edge distributions with 33 bins are integrated into distances and decoded into bounding boxes, with iterative refinement.</desc>
-<defs><marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker><style>
-text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}.h{font-size:32px;font-weight:700}.t{font-size:22px;font-weight:650}.s{font-size:17px;fill:#475569}.tiny{font-size:15px;fill:#64748b}.box{stroke-width:2.3;rx:16}.line{stroke:#64748b;stroke-width:2.8;fill:none;marker-end:url(#a)}
-</style></defs><rect width="1500" height="900" fill="#fbfcfe"/><text x="750" y="55" text-anchor="middle" class="h">FDR：从边界分布到 Bounding Box</text>
-<rect x="70" y="150" width="300" height="125" class="box" fill="#e8f1fb" stroke="#4f83b7"/><text x="220" y="195" text-anchor="middle" class="t">Decoder Query</text><text x="220" y="235" text-anchor="middle" class="s">[B,Q,256]</text>
-<path d="M370 212 H445" class="line"/><rect x="455" y="150" width="350" height="125" class="box" fill="#fff4e5" stroke="#c28b3c"/><text x="630" y="195" text-anchor="middle" class="t">BBox Distribution Head</text><text x="630" y="235" text-anchor="middle" class="s">4 × 33 = 132 logits</text>
-<path d="M805 212 H880" class="line"/><rect x="890" y="150" width="280" height="125" class="box" fill="#f5effb" stroke="#9274b8"/><text x="1030" y="195" text-anchor="middle" class="t">Softmax</text><text x="1030" y="235" text-anchor="middle" class="s">4 distributions</text>
-<path d="M1170 212 H1245" class="line"/><rect x="1255" y="150" width="190" height="125" class="box" fill="#e9f5f0" stroke="#438b72"/><text x="1350" y="195" text-anchor="middle" class="t">Integral</text><text x="1350" y="235" text-anchor="middle" class="s">4 distances</text>
-<path d="M1350 275 V370 H1030 V410" class="line"/><rect x="760" y="420" width="540" height="130" class="box" fill="#e8f1fb" stroke="#4f83b7"/><text x="1030" y="465" text-anchor="middle" class="t">Decode Relative to Initial Reference Box</text><text x="1030" y="505" text-anchor="middle" class="s">Distance2BBox → [B,Q,4]</text>
-<path d="M1030 550 V620" class="line"/><rect x="760" y="630" width="540" height="115" class="box" fill="#e9f5f0" stroke="#438b72"/><text x="1030" y="675" text-anchor="middle" class="t">Updated Bounding Box</text><text x="1030" y="713" text-anchor="middle" class="s">Next layer reference position</text>
-<path d="M760 685 H600 V410 H630 V275" class="line"/>
-<rect x="90" y="420" width="520" height="250" class="box" fill="#fff4e5" stroke="#c28b3c"/><text x="350" y="465" text-anchor="middle" class="t">Non-uniform Bin Weighting</text><text x="350" y="505" text-anchor="middle" class="s">33 bins per edge</text><text x="350" y="545" text-anchor="middle" class="s">d = Σ Softmax(zᵢ) × W(i)</text><text x="350" y="590" text-anchor="middle" class="tiny">Fine intervals near smaller distances</text><text x="350" y="625" text-anchor="middle" class="tiny">Distribution logits accumulate across layers</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1060" viewBox="0 0 1600 1060" role="img" aria-labelledby="title desc">
+<title id="title">DEIMv2 FDR correct iterative distribution refinement</title>
+<desc id="desc">Each decoder layer adds its distribution logits to the previous accumulated logits, integrates the four edge distributions relative to a fixed initial reference box, and detaches the decoded box as the next layer's attention reference.</desc>
+<defs>
+<marker id="a" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0 0 L12 6 L0 12 Z" fill="#64748b"/></marker>
+<style>
+text{font-family:Inter,"Noto Sans SC","Microsoft YaHei",sans-serif;fill:#1f2937}
+.h{font-size:32px;font-weight:700}.t{font-size:22px;font-weight:650}.s{font-size:18px;fill:#475569}.tiny{font-size:15px;fill:#64748b}
+.box{stroke-width:2.3;rx:16}.line{stroke:#64748b;stroke-width:2.8;fill:none;marker-end:url(#a)}.dash{stroke:#9274b8;stroke-width:2.5;stroke-dasharray:9 7;fill:none;marker-end:url(#a)}
+</style>
+</defs>
+<rect width="1600" height="1060" fill="#fbfcfe"/>
+<text x="800" y="55" text-anchor="middle" class="h">FDR：分布 Logits 累积，与参考框逐层更新是两条不同路径</text>
+
+<rect x="70" y="140" width="330" height="120" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="235" y="185" text-anchor="middle" class="t">Decoder Layer Feature</text><text x="235" y="225" text-anchor="middle" class="s">Hᵢ [B,Q,256]</text>
+<path d="M400 200 H470" class="line"/>
+<rect x="480" y="140" width="350" height="120" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="655" y="185" text-anchor="middle" class="t">BBox Distribution Head</text><text x="655" y="225" text-anchor="middle" class="s">ΔCᵢ [B,Q,4,33]</text>
+
+<rect x="70" y="365" width="330" height="110" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="235" y="408" text-anchor="middle" class="t">Previous Layer</text><text x="235" y="445" text-anchor="middle" class="s">Accumulated Cᵢ₋₁</text>
+<path d="M400 420 H870 V270 H900" class="dash"/>
+<path d="M830 200 H900" class="line"/>
+<rect x="910" y="140" width="300" height="120" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="1060" y="185" text-anchor="middle" class="t">Add Residual Logits</text><text x="1060" y="225" text-anchor="middle" class="s">Cᵢ = ΔCᵢ + Cᵢ₋₁</text>
+
+<path d="M1210 200 H1270" class="line"/>
+<rect x="1280" y="140" width="250" height="120" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="1405" y="185" text-anchor="middle" class="t">Softmax + Integral</text><text x="1405" y="225" text-anchor="middle" class="s">4 distances [B,Q,4]</text>
+
+<rect x="70" y="625" width="430" height="120" class="box" fill="#e8f1fb" stroke="#4f83b7"/>
+<text x="285" y="670" text-anchor="middle" class="t">Initial Reference Box</text><text x="285" y="710" text-anchor="middle" class="s">Ref₀ = PreBBox.detach() [B,Q,4]</text>
+<path d="M1405 260 V560 H800 V625" class="line"/>
+<path d="M500 685 H650" class="line"/>
+<rect x="660" y="635" width="520" height="100" class="box" fill="#fff4e5" stroke="#c28b3c"/>
+<text x="920" y="675" text-anchor="middle" class="t">Distance2BBox</text><text x="920" y="710" text-anchor="middle" class="s">Decode distances relative to fixed Ref₀</text>
+<path d="M1180 685 H1250" class="line"/>
+<rect x="1260" y="625" width="270" height="120" class="box" fill="#e9f5f0" stroke="#438b72"/>
+<text x="1395" y="670" text-anchor="middle" class="t">Current Box</text><text x="1395" y="710" text-anchor="middle" class="s">Bᵢ [B,Q,4]</text>
+
+<path d="M1395 745 V830 H1080 V875" class="dash"/>
+<rect x="760" y="885" width="640" height="100" class="box" fill="#f5effb" stroke="#9274b8"/>
+<text x="1080" y="925" text-anchor="middle" class="t">Detach Current Box</text>
+<text x="1080" y="960" text-anchor="middle" class="s">Ref points for next layer's Deformable Cross-Attention</text>
+<path d="M1080 885 V840 H235 V475" class="dash"/>
+<path d="M1060 260 V315 H655 V365" class="dash"/>
+<text x="800" y="1030" text-anchor="middle" class="tiny">Cᵢ accumulates distribution logits; Bᵢ.detach() updates the next layer's attention reference. The decoded box is not fed back as the next distribution-head input.</text>
 </svg>
