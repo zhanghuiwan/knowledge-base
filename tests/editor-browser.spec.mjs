@@ -116,7 +116,7 @@ test('mobile source and preview tabs, no editor on article overview', async ({pa
 
 test('article Mermaid charts render on direct load and client-side navigation', async ({page}) => {
   page.on('pageerror', error => console.error('Browser error:', error.message))
-  for (const [slug,count] of [['deimv2',6],['dinov3',27],['yolo11-yolo26',17],['rf-detr',17],['yolo11',13],['yolov1',5],['yolov2',5],['zgcm-1',4]]) {
+  for (const [slug,count] of [['deimv2',0],['dinov3',27],['yolo11-yolo26',17],['rf-detr',17],['yolo11',13],['yolov1',5],['yolov2',5],['zgcm-1',4]]) {
     await page.goto(base + 'articles/' + slug + '/')
     await expect(page.getByRole('button',{name:'网页内编辑'})).toBeEnabled()
     const diagrams = page.locator('.VPDoc .vp-doc pre.mermaid')
@@ -126,6 +126,17 @@ test('article Mermaid charts render on direct load and client-side navigation', 
   }
   await page.locator('.VPSidebar').getByRole('link',{name:'DEIMv2',exact:true}).click()
   await expect(page.locator('.VPDoc .vp-doc pre.mermaid[data-mermaid-state="done"] svg')).toHaveCount(6,{timeout:35000})
+})
+
+
+
+test('DEIMv2 architecture SVG diagrams load', async ({page}) => {
+  await page.goto(base + 'articles/deimv2/')
+  const diagrams = page.locator('.VPDoc .vp-doc img[src*="/articles/deimv2/assets/"]')
+  await expect(diagrams).toHaveCount(11)
+  await expect.poll(() => diagrams.evaluateAll(images =>
+    images.every(image => image.complete && image.naturalWidth > 0)
+  )).toBe(true)
 })
 
 
