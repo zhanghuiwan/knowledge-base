@@ -172,22 +172,6 @@ DEIMv2 并不是只有一个 DINOv3-L 模型，而是一个包含八种规格的
 
 这两条路线并不是同一网络简单地缩小宽度和深度，而是采用了不同的特征适配模块。
 
-### 2.3 先明确一个容易误解的名称：DEIMv2-L 并不是 DINOv3 ViT-L
-
-DEIMv2 的 L/X 是检测器的规格名称，不是 DINOv3 Backbone 的型号名称。
-
-具体来说：
-
-- DEIMv2-L 使用 DINOv3 ViT-Small/16。
-- DEIMv2-X 使用 DINOv3 ViT-Small+/16。
-- DEIMv2-M 使用 ViT-Tiny+。
-- DEIMv2-S 使用 ViT-Tiny。
-
-DINOv3 ViT-Small 和 ViT-Small+ 都是 12 层、384 维的 Backbone。
-
-因此，不能把 DEIMv2-L 理解为使用 DINOv3 ViT-L。模型规格 L 和 Backbone 规格 ViT-L 是两个不同概念。
-
----
 
 ## 3. 输入图片与预处理
 
